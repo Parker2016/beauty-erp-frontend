@@ -75,8 +75,6 @@ const AppointmentEditModal = ({ appointment, isOpen, onClose, onRefresh }) => {
     // 💡 生成給顧客的「預約確認/地址導航」回傳文字
     // ==========================================
     const generateCustomerReplyText = () => {
-        const customerName = appointment.customer?.name || appointment.customer_name || '顧客';
-
         // 格式化時間 (動態讀取 formState.start_time，若有改時間會即時連動)
         let formattedTime = '預約時段確認中';
         if (formState.start_time) {
@@ -98,7 +96,7 @@ const AppointmentEditModal = ({ appointment, isOpen, onClose, onRefresh }) => {
         const addonServiceNames = appointment.addons?.map(a => `加購:${a.name}`) || [];
         const allServices = [...mainServiceNames, ...addonServiceNames].join(' ＋ ') || (appointment.service_name || '美甲服務項目');
 
-        return `${customerName} 您好，已為您確認並保留預約時段 ✨\n\n` +
+        return `您好，已為您確認並保留預約時段\n\n` +
             `📅 預約時間：${formattedTime}\n` +
             `💅 施作項目：${allServices}\n\n` +
             `📍 工作室地址：\n臺南市東區林森路一段145號\n\n` +
@@ -108,7 +106,7 @@ const AppointmentEditModal = ({ appointment, isOpen, onClose, onRefresh }) => {
             `🅿️ https://maps.app.goo.gl/kZbFrpWMhmABUMKa8?g_st=ic\n` +
             `🅿️ https://maps.app.goo.gl/XcofuVypc1USiZeb8?g_st=ic\n\n` +
             `⚠️ 溫馨提醒：\n` +
-            `・當日預約保留 15 分鐘，若超時將自動取消\n` +
+            `・當日預約保留 10 分鐘，若超時將自動取消\n` +
             `・若需更改時間請提前 2–3 天告知\n\n` +
             `期待當天為您服務 ♡`;
     };
@@ -248,11 +246,10 @@ const AppointmentEditModal = ({ appointment, isOpen, onClose, onRefresh }) => {
                             <button
                                 type="button"
                                 onClick={handleCopyReplyText}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all shadow-sm flex items-center gap-1 active:scale-95 ${
-                                    isCopied
+                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all shadow-sm flex items-center gap-1 active:scale-95 ${isCopied
                                         ? 'bg-emerald-600 text-white'
                                         : 'bg-[#D88A8A] text-white hover:bg-[#c67676]'
-                                }`}
+                                    }`}
                             >
                                 {isCopied ? '✓ 已複製到剪貼簿！' : '📋 一鍵複製訊息'}
                             </button>
