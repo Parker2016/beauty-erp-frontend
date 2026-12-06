@@ -1,7 +1,10 @@
 // src/pages/ProviderSchedulePage.jsx
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useProviderShifts } from '../hooks/useProviderShifts';
+import { useAuth } from '../hooks/useAuth';
 import { adminService } from '../services/admin';
+import { getAdminPermissions } from '../utils/adminPermissions';
+import { getApiErrorMessage } from '../utils/error';
 import BatchShiftModal from '../components/modals/BatchShiftModal';
 import SingleDayShiftModal from '../components/modals/SingleDayShiftModal';
 
@@ -26,9 +29,13 @@ const getWeekRange = (date) => {
 };
 
 const ProviderSchedulePage = () => {
-    const { shifts, loading, fetchShifts } = useProviderShifts();
+    const { user } = useAuth();
+    const { canAccessBackOffice, canManageShop, shopId, staffProviderId } = getAdminPermissions(user);
+    const { shifts, loading, error, fetchShifts } = useProviderShifts();
     const [providers, setProviders] = useState([]);
-    const [selectedProviderId, setSelectedProviderId] = useState('all'); // 💡 預設改為 'all'
+    const [providerError, setProviderError] = useState(null);
+    const [managerProviderId, setSelectedProviderId] = useState('all');
+    const selectedProviderId = canManageShop ? managerProviderId : staffProviderId;
     
     const [currentDate, setCurrentDate] = useState(new Date());
     const weekInfo = getWeekRange(currentDate);
@@ -38,26 +45,33 @@ const ProviderSchedulePage = () => {
 
     // 1. 初始化撈取美甲師清單
     useEffect(() => {
+        if (!canManageShop) return;
+        let active = true;
         const fetchProviders = async () => {
             try {
-                const res = await adminService.getProviders();
-                const list = res.data || res;
-                setProviders(list);
-            } catch (err) {
-                console.error("載入美甲師失敗");
+                const list = await adminService.getProviders(shopId);
+                if (active) setProviders(list);
+            } catch (error) {
+                if (active) setProviderError(getApiErrorMessage(error, '無法載入美甲師清單。'));
             }
         };
         fetchProviders();
-    }, []);
+        return () => { active = false; };
+    }, [canManageShop, shopId]);
 
     // 2. 當美甲師或週間改變時撈取資料（如果選 'all'，後端會撈全部）
-    useEffect(() => {
+    const refreshData = useCallback(() => {
+        if (!canAccessBackOffice) return;
         fetchShifts({
             provider_id: selectedProviderId,
             start_date: weekInfo.start,
             end_date: weekInfo.end
         });
-    }, [selectedProviderId, weekInfo.start, weekInfo.end, fetchShifts]);
+    }, [canAccessBackOffice, selectedProviderId, weekInfo.start, weekInfo.end, fetchShifts]);
+
+    useEffect(() => {
+        refreshData();
+    }, [refreshData]);
 
     const handlePrevWeek = () => {
         const d = new Date(currentDate);
@@ -72,26 +86,20 @@ const ProviderSchedulePage = () => {
     };
 
     const selectedProvider = providers.find(p => p.id === Number(selectedProviderId));
-    const refreshData = () => {
-        fetchShifts({
-            provider_id: selectedProviderId,
-            start_date: weekInfo.start,
-            end_date: weekInfo.end
-        });
-    };
-
     const dayNames = ['週一', '週二', '週三', '週四', '週五', '週六', '週日'];
+
+    if (!canAccessBackOffice) return null;
 
     return (
         <div className="bg-white border border-gray-100 rounded-2xl md:rounded-3xl p-4 md:p-6 shadow-sm min-h-[600px] text-left">
             {/* 標題與操作列 */}
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-gray-100 pb-4 mb-6 gap-4">
                 <div>
-                    <h2 className="text-lg md:text-xl font-black text-gray-900">排班管理</h2>
-                    <p className="text-xs text-gray-400 mt-1">管理每週工時、公休、休息時段與總表檢視</p>
+                    <h2 className="text-lg md:text-xl font-black text-gray-900">{canManageShop ? '排班管理' : '我的排班'}</h2>
+                    <p className="text-xs text-gray-400 mt-1">{canManageShop ? '管理每週工時、公休、休息時段與總表檢視' : '查看本人的每週工時、公休與休息時段'}</p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+                {canManageShop && <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
                     {/* 下拉選單加入「全部美甲師」選項 */}
                     <select 
                         value={selectedProviderId} 
@@ -113,7 +121,7 @@ const ProviderSchedulePage = () => {
                             ⚙️ 整月排班設定
                         </button>
                     )}
-                </div>
+                </div>}
             </div>
 
             {/* 週間切換控制列 */}
@@ -124,8 +132,11 @@ const ProviderSchedulePage = () => {
             </div>
 
             {/* 💡 條件式渲染：當選取「全部美甲師」時顯示矩陣總表，否則顯示單一美甲師詳細週間卡片 */}
+            {providerError && <p role="alert" className="mb-4 p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{providerError}</p>}
             {loading ? (
                 <div className="p-12 text-center text-xs font-bold text-gray-400">載入排班資料中...</div>
+            ) : error ? (
+                <p role="alert" className="p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{error}</p>
             ) : selectedProviderId === 'all' ? (
                 /* ================= 模式 A：全部美甲師矩陣總表 ================= */
                 <div className="overflow-x-auto border border-gray-200 rounded-2xl">
@@ -191,7 +202,7 @@ const ProviderSchedulePage = () => {
                 /* ================= 模式 B：單一美甲師詳細週間卡片 (含工作/休息時間軸) ================= */
                 <div className="grid grid-cols-1 md:grid-cols-7 gap-3">
                     {weekInfo.weekDates.map((dateStr, index) => {
-                        const shiftData = shifts.find(s => s.date === dateStr);
+                        const shiftData = shifts.find(s => s.provider === Number(selectedProviderId) && s.date === dateStr);
                         const isOff = shiftData ? shiftData.is_off : true;
                         const startTime = shiftData?.start_time ? shiftData.start_time.slice(0, 5) : '11:30';
                         const endTime = shiftData?.end_time ? shiftData.end_time.slice(0, 5) : '20:00';
@@ -256,12 +267,12 @@ const ProviderSchedulePage = () => {
                                     </div>
                                 </div>
 
-                                <button
+                                {canManageShop && <button
                                     onClick={() => setEditingDayInfo({ dateStr, shiftData: shiftData || { is_off: isOff } })}
                                     className="w-full py-1.5 text-xs font-bold rounded-xl bg-gray-100 text-gray-700 hover:bg-black hover:text-white transition-colors mt-2"
                                 >
                                     ✏️ 編輯
-                                </button>
+                                </button>}
                             </div>
                         );
                     })}
@@ -269,23 +280,23 @@ const ProviderSchedulePage = () => {
             )}
 
             {/* 批次排班 Modal */}
-            <BatchShiftModal 
+            {canManageShop && <BatchShiftModal
                 isOpen={isBatchModalOpen}
                 onClose={() => setIsBatchModalOpen(false)}
                 selectedProviderId={selectedProviderId}
                 providerName={selectedProvider?.name || ''}
                 onSuccess={refreshData}
-            />
+            />}
 
             {/* 單日編輯 Modal */}
-            <SingleDayShiftModal 
+            {canManageShop && <SingleDayShiftModal
                 isOpen={Boolean(editingDayInfo)}
                 onClose={() => setEditingDayInfo(null)}
                 providerId={selectedProviderId}
                 dateStr={editingDayInfo?.dateStr}
                 initialShiftData={editingDayInfo?.shiftData}
                 onSuccess={refreshData}
-            />
+            />}
         </div>
     );
 };

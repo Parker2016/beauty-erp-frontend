@@ -1,10 +1,12 @@
 // src/hooks/useProviderShifts.js
 import { useState, useCallback } from 'react';
 import { adminService } from '../services/admin';
+import { getApiErrorMessage } from '../utils/error';
 
 export const useProviderShifts = () => {
     const [shifts, setShifts] = useState([]);
     const [loading, setLoading] = useState(false);
+    const [error, setError] = useState(null);
     const [saving, setSaving] = useState(false);
 
     /**
@@ -13,13 +15,14 @@ export const useProviderShifts = () => {
      */
     const fetchShifts = useCallback(async (params) => {
         setLoading(true);
+        setError(null);
         try {
             const res = await adminService.getShifts(params);
             const data = res.data || res;
             setShifts(data);
         } catch (error) {
             console.error("載入班表失敗", error);
-            alert("載入班表失敗！");
+            setError(getApiErrorMessage(error, '無法載入班表，請稍後再試。'));
         } finally {
             setLoading(false);
         }
@@ -83,7 +86,7 @@ export const useProviderShifts = () => {
             return true;
         } catch (error) {
             console.error("批次排班失敗", error);
-            alert("批次排班儲存失敗，請檢查網路連線。");
+            alert(getApiErrorMessage(error, '批次排班儲存失敗，請稍後再試。'));
             return false;
         } finally {
             setSaving(false);
@@ -109,7 +112,7 @@ export const useProviderShifts = () => {
             return true;
         } catch (error) {
             console.error("單日班表更新失敗", error);
-            alert("更新失敗！");
+            alert(getApiErrorMessage(error, '無法更新班表，請稍後再試。'));
             return false;
         } finally {
             setSaving(false);
@@ -119,6 +122,7 @@ export const useProviderShifts = () => {
     return {
         shifts,
         loading,
+        error,
         saving,
         fetchShifts,
         batchGenerateMonthShifts,

@@ -1,14 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
 import { adminService } from '../services/admin';
+import { getApiErrorMessage } from '../utils/error';
 
 export const useServiceManagement = () => {
-  // 目前本地開發階段，預設管理 1 號店
-  const [shopId] = useState(1);
-
   // 核心數據狀態
   const [services, setServices] = useState([]);
   const [providerOptions, setProviderOptions] = useState([]); 
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
   // 彈窗與表單本地狀態
@@ -23,25 +21,22 @@ export const useServiceManagement = () => {
   });
 
   /**
-   * 讀取資料管線：對齊 adminService.getServices(shopId) 與 getProviderOptions(shopId)
+   * 讀取登入店家的服務品項與美甲師選單
    */
-  const loadServiceData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [servicesRes, providersRes] = await Promise.all([
-        adminService.getServices(shopId),
-        adminService.getProviderOptions(shopId)
-      ]);
+  const loadServiceData = useCallback(() => Promise.all([
+    adminService.getServices(),
+    adminService.getProviderOptions()
+  ])
+    .then(([servicesRes, providersRes]) => {
       setServices(servicesRes);
       setProviderOptions(providersRes);
-    } catch (err) {
+      setError(null);
+    })
+    .catch(err => {
       console.error('Data loading error:', err);
-      setError('無法載入服務品項或美甲師選單，請檢查後端連線。');
-    } finally {
-      setLoading(false);
-    }
-  }, [shopId]);
+      setError(getApiErrorMessage(err, '無法載入服務品項或美甲師選單。'));
+    })
+    .finally(() => setLoading(false)), []);
 
   // 組件掛載時自動初始化
   useEffect(() => {
@@ -96,7 +91,7 @@ export const useServiceManagement = () => {
   };
 
   /**
-   * 儲存表單：對齊 adminService.createService(data, shopId) 與 updateService(id, data, shopId)
+   * 儲存登入店家的服務品項
    */
   const handleSave = async (e) => {
     e.preventDefault();
@@ -112,21 +107,17 @@ export const useServiceManagement = () => {
     try {
       if (editingService) {
         // 執行 PUT 覆蓋變更
-        await adminService.updateService(editingService.id, formData, shopId);
+        await adminService.updateService(editingService.id, formData);
       } else {
         // 執行 POST 新增品項
-        await adminService.createService(formData, shopId);
+        await adminService.createService(formData);
       }
       
       await loadServiceData(); // 儲存成功後，重新刷榜
       setIsModalOpen(false);   // 關閉 Modal
     } catch (err) {
       console.error('Save service error:', err);
-      // 嘗試抓取 Django Serializer 丟回來的細部欄位錯誤訊息
-      const backendError = err.response?.data 
-        ? JSON.stringify(err.response.data) 
-        : '儲存失敗，請檢查參數格式。';
-      setError(backendError);
+      setError(getApiErrorMessage(err, '儲存失敗，請檢查參數格式。'));
     } finally {
       setLoading(false);
     }
@@ -145,7 +136,7 @@ export const useServiceManagement = () => {
       await loadServiceData(); // 重新刷榜
     } catch (err) {
       console.error('Delete service error:', err);
-      setError('刪除失敗，該品項可能正被現有的預約單關聯中。');
+      setError(getApiErrorMessage(err, '刪除失敗，請稍後再試。'));
     } finally {
       setLoading(false);
     }

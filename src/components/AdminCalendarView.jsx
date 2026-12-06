@@ -1,13 +1,15 @@
 // src/components/AdminCalendarView.jsx
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useAdminDashboard } from '../hooks/useAdminDashboard';
 import { useAuth } from '../hooks/useAuth';
+import { getAdminPermissions } from '../utils/adminPermissions';
 import AppointmentEditModal from './AppointmentEditModal';
 
 const AdminCalendarView = () => {
-  const { user: currentUser, isManager } = useAuth();
+  const { user } = useAuth();
+  const { canManageShop } = getAdminPermissions(user);
   const {
-    stats, appointments, loading, 
+    stats, appointments, loading, error,
     viewMode, setViewMode, currentDate,
     weekDays, monthDays,
     selectedAppointment, setSelectedAppointment, 
@@ -19,19 +21,15 @@ const AdminCalendarView = () => {
   } = useAdminDashboard();
 
   // 週視圖手機頁籤索引
-  const [activeMobileDayIdx, setActiveMobileDayIdx] = useState(0);
+  const [mobileWeekSelection, setMobileWeekSelection] = useState(null);
   // 月視圖手機選取的日期 (預設為今天)
   const [selectedMobileMonthDate, setSelectedMobileMonthDate] = useState(new Date());
   // 編輯彈窗開關
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
 
-  useEffect(() => {
-    if (weekDays && weekDays.length > 0) {
-      const todayStr = new Date().toDateString();
-      const todayIdx = weekDays.findIndex(day => day.toDateString() === todayStr);
-      setActiveMobileDayIdx(todayIdx !== -1 ? todayIdx : 0);
-    }
-  }, [weekDays]);
+  const todayStr = new Date().toDateString();
+  const todayIdx = weekDays.findIndex(day => day.toDateString() === todayStr);
+  const activeMobileDayIdx = mobileWeekSelection?.weekDays === weekDays ? mobileWeekSelection.index : Math.max(0, todayIdx);
 
   // 💡 自動過濾掉 CANCELLED (已取消) 的預約，保持行事曆清爽
   const getAppointmentsForDay = (date) => {
@@ -104,10 +102,10 @@ const AdminCalendarView = () => {
           <select
             value={selectedProviderId}
             onChange={(e) => setSelectedProviderId(e.target.value)}
-            disabled={!isManager}
+            disabled={!canManageShop}
             className="px-3 py-2 text-xs font-bold border border-gray-200 rounded-xl bg-white shadow-sm focus:border-black focus:outline-none disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed"
           >
-            {isManager ? (
+            {canManageShop ? (
               <>
                 <option value="all">全店總覽</option>
                 {providers.map(p => (
@@ -115,11 +113,7 @@ const AdminCalendarView = () => {
                 ))}
               </>
             ) : (
-              providers
-                .filter(p => String(p.id) === String(currentUser?.provider_id))
-                .map(p => (
-                  <option key={p.id} value={p.id}>{p.name}</option>
-                ))
+              <option value={selectedProviderId}>本人</option>
             )}
           </select>
 
@@ -161,6 +155,8 @@ const AdminCalendarView = () => {
           </div>
         </div>
       </header>
+
+      {error && <p role="alert" className="mb-4 p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{error}</p>}
 
       {/* ================= 2. 營收指標列 ================= */}
       {stats && (
@@ -359,7 +355,7 @@ const AdminCalendarView = () => {
                     <button
                       key={idx}
                       type="button"
-                      onClick={() => setActiveMobileDayIdx(idx)}
+                      onClick={() => setMobileWeekSelection({ weekDays, index: idx })}
                       className={`flex flex-col items-center py-2 rounded-lg transition-all ${isSelected ? 'bg-white text-gray-900 shadow-sm font-black' : 'text-gray-400'}`}
                     >
                       <span className="text-[10px] scale-90">{['一', '二', '三', '四', '五', '六', '日'][idx]}</span>

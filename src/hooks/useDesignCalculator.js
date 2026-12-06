@@ -50,7 +50,7 @@ export const useDesignCalculator = (appointmentId) => {
         const loadCalculatorData = async () => {
             try {
                 const [currentMenu, snapshot] = await Promise.all([
-                    quoteService.getDesignPrices(1),
+                    quoteService.getDesignPrices(),
                     appointmentId ? getQuoteSnapshot(appointmentId) : null
                 ]);
                 if (!active) return;

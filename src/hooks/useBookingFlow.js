@@ -1,6 +1,7 @@
 // src/hooks/useBookingFlow.js
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { bookingService } from '../services/booking';
+import { getApiErrorMessage } from '../utils/error';
 
 export const useBookingFlow = () => {
   const [providers, setProviders] = useState([]);
@@ -187,20 +188,7 @@ export const useBookingFlow = () => {
     } catch (err) {
       console.error('❌ 預約失敗:', err);
       
-      const rawErr = err.response?.data;
-      let errorMsg = '預約失敗，這個時段剛剛被別人搶先一步劃走了！';
-
-      if (typeof rawErr === 'string') {
-        errorMsg = rawErr;
-      } else if (rawErr?.detail) {
-        errorMsg = rawErr.detail;
-      } else if (rawErr?.start_time) {
-        errorMsg = Array.isArray(rawErr.start_time) ? rawErr.start_time[0] : rawErr.start_time;
-      } else if (rawErr?.non_field_errors) {
-        errorMsg = Array.isArray(rawErr.non_field_errors) ? rawErr.non_field_errors[0] : rawErr.non_field_errors;
-      }
-
-      setError(errorMsg);
+      setError(getApiErrorMessage(err, '預約失敗，請稍後再試。'));
       return false;
 
     } finally {

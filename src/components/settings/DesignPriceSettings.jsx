@@ -1,6 +1,7 @@
 // src/components/settings/DesignPriceSettings.jsx
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { quoteService } from '../../services/quote';
+import { getApiErrorMessage } from '../../utils/error';
 
 const CATEGORIES = [
     { id: 'BASE', label: '款式底價 (BASE)' },
@@ -9,9 +10,10 @@ const CATEGORIES = [
     { id: 'REMOVAL', label: '卸甲服務 (REMOVAL)' }
 ];
 
-const DesignPriceSettings = () => {
+const DesignPriceSettings = ({ canManageShop }) => {
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
+    const [error, setError] = useState(null);
     
     // 儲存所有的菜單項目
     const [items, setItems] = useState([]);
@@ -21,23 +23,18 @@ const DesignPriceSettings = () => {
     const [deletedIds, setDeletedIds] = useState([]);
 
     // 1. 載入資料
-    const fetchItems = async () => {
-        setLoading(true);
-        try {
-            const res = await quoteService.getDesignPrices(1); // 假設 shop_id = 1
-            const data = res.data || res;
+    const fetchItems = useCallback(() => quoteService.getDesignPrices()
+        .then(data => {
             setItems(data);
             setDeletedIds([]);
-        } catch (error) {
-            alert("載入價目表失敗！");
-        } finally {
-            setLoading(false);
-        }
-    };
+            setError(null);
+        })
+        .catch(error => setError(getApiErrorMessage(error, '無法載入價目表，請稍後再試。')))
+        .finally(() => setLoading(false)), []);
 
     useEffect(() => {
         fetchItems();
-    }, []);
+    }, [fetchItems]);
 
     // 2. 本地端編輯欄位
     const handleFieldChange = (id, field, value) => {
@@ -72,11 +69,11 @@ const DesignPriceSettings = () => {
 
     // 5. 批次儲存到後端
     const handleSaveAll = async () => {
+        if (!canManageShop) return;
         setSaving(true);
         try {
             // 整理出需要新增、修改、刪除的資料
             const payload = {
-                shop_id: 1,
                 deleted_ids: deletedIds,
                 // 過濾掉未填寫名稱的空項目
                 items: items.filter(i => i.name.trim() !== '').map(i => ({
@@ -93,12 +90,10 @@ const DesignPriceSettings = () => {
             await quoteService.batchUpdateDesignPrices(payload);
             
             alert("✅ 儲存成功！");
+            setLoading(true);
             await fetchItems(); // 重新撈取最新的真實資料
         } catch (error) {
-            console.error("❌ 捕捉到的真正錯誤物件：", error);
-            console.error("❌ 錯誤訊息 (error.message)：", error.message);
-            console.error("❌ 錯誤堆疊 (error.stack)：", error.stack);
-            alert("儲存失敗，請檢查網路或資料格式。");
+            alert(getApiErrorMessage(error, '無法儲存價目表，請稍後再試。'));
         } finally {
             setSaving(false);
         }
@@ -110,21 +105,22 @@ const DesignPriceSettings = () => {
         .sort((a, b) => a.sort_order - b.sort_order); // 依照 sort_order 排序
 
     if (loading) return <div className="p-10 text-center font-bold text-gray-400">載入價目表中...</div>;
+    if (error) return <p role="alert" className="p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{error}</p>;
 
     return (
         <div className="p-2 md:p-4">
             <div className="flex justify-between items-end mb-4">
                 <div>
-                    <h3 className="text-lg font-black text-gray-800">價目維護面板</h3>
-                    <p className="text-xs text-gray-500">此處的變更會即時影響「現場結帳」與「快速報價」的系統選項。</p>
+                    <h3 className="text-lg font-black text-gray-800">{canManageShop ? '價目維護面板' : '店內設計價目'}</h3>
+                    <p className="text-xs text-gray-500">{canManageShop ? '此處的變更會即時影響「現場結帳」與「快速報價」的系統選項。' : '唯讀檢視店內設計價目與上架狀態。'}</p>
                 </div>
-                <button 
+                {canManageShop && <button
                     onClick={handleSaveAll}
                     disabled={saving}
                     className="px-6 py-2.5 bg-black text-white text-xs font-bold rounded-xl hover:bg-gray-800 transition-colors disabled:bg-gray-400"
                 >
                     {saving ? '儲存中...' : '💾 儲存並發佈所有變更'}
-                </button>
+                </button>}
             </div>
 
             {/* 子分類頁籤 */}
@@ -151,16 +147,17 @@ const DesignPriceSettings = () => {
                             <th className="p-3 text-[11px] font-bold text-gray-500">項目名稱</th>
                             <th className="p-3 text-[11px] font-bold text-gray-500 w-28">價格 (NT$)</th>
                             <th className="p-3 text-[11px] font-bold text-gray-500 w-24 text-center">狀態</th>
-                            <th className="p-3 text-[11px] font-bold text-gray-500 w-16 text-center">操作</th>
+                            {canManageShop && <th className="p-3 text-[11px] font-bold text-gray-500 w-16 text-center">操作</th>}
                         </tr>
                     </thead>
                     <tbody>
-                        {displayedItems.map((item, index) => (
+                        {displayedItems.map(item => (
                             <tr key={item.id} className="border-b border-gray-100 hover:bg-gray-50/50 group">
                                 <td className="p-2 text-center">
                                     <input 
                                         type="number" 
-                                        value={item.sort_order} 
+                                        value={item.sort_order}
+                                        readOnly={!canManageShop}
                                         onChange={(e) => handleFieldChange(item.id, 'sort_order', e.target.value)}
                                         className="w-12 p-1.5 text-xs text-center border border-gray-200 rounded-md focus:border-black focus:outline-none bg-transparent"
                                     />
@@ -168,7 +165,8 @@ const DesignPriceSettings = () => {
                                 <td className="p-2">
                                     <input 
                                         type="text" 
-                                        value={item.name} 
+                                        value={item.name}
+                                        readOnly={!canManageShop}
                                         placeholder="例如：單色漸層..."
                                         onChange={(e) => handleFieldChange(item.id, 'name', e.target.value)}
                                         className="w-full p-1.5 text-xs font-bold border border-transparent hover:border-gray-200 focus:border-black focus:bg-white rounded-md focus:outline-none bg-transparent transition-all"
@@ -177,20 +175,22 @@ const DesignPriceSettings = () => {
                                 <td className="p-2">
                                     <input 
                                         type="number" 
-                                        value={item.price} 
+                                        value={item.price}
+                                        readOnly={!canManageShop}
                                         onChange={(e) => handleFieldChange(item.id, 'price', e.target.value)}
                                         className="w-full p-1.5 text-xs font-mono font-bold text-amber-900 border border-gray-200 rounded-md focus:border-amber-600 focus:outline-none bg-white"
                                     />
                                 </td>
                                 <td className="p-2 text-center">
                                     <button 
+                                        disabled={!canManageShop}
                                         onClick={() => handleFieldChange(item.id, 'is_active', !item.is_active)}
                                         className={`px-3 py-1 text-[10px] font-bold rounded-full transition-colors ${item.is_active ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-400'}`}
                                     >
                                         {item.is_active ? '✅ 上架' : '❌ 停用'}
                                     </button>
                                 </td>
-                                <td className="p-2 text-center">
+                                {canManageShop && <td className="p-2 text-center">
                                     <button 
                                         onClick={() => handleDeleteItem(item.id)}
                                         className="text-gray-300 hover:text-red-500 font-bold px-2 py-1 transition-colors"
@@ -198,21 +198,21 @@ const DesignPriceSettings = () => {
                                     >
                                         ✕
                                     </button>
-                                </td>
+                                </td>}
                             </tr>
                         ))}
                     </tbody>
                 </table>
                 
                 {/* 新增列按鈕 */}
-                <div className="p-2 bg-gray-50 border-t border-gray-100">
+                {canManageShop && <div className="p-2 bg-gray-50 border-t border-gray-100">
                     <button 
                         onClick={handleAddNewItem}
                         className="w-full py-2 border-2 border-dashed border-gray-300 text-gray-500 text-xs font-bold rounded-lg hover:border-gray-400 hover:text-gray-700 hover:bg-white transition-all"
                     >
                         ＋ 新增一列 {CATEGORIES.find(c => c.id === activeCategory)?.label.split(' ')[0]}
                     </button>
-                </div>
+                </div>}
             </div>
         </div>
     );

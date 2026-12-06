@@ -2,35 +2,28 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { adminService } from '../services/admin'; 
 import { useAuth } from './useAuth';
+import { getAdminPermissions } from '../utils/adminPermissions';
+import { getApiErrorMessage } from '../utils/error';
+
+const emptyAppointments = [];
 
 export const useAdminDashboard = () => {
-  const { user, isManager } = useAuth();
-
-  const [stats, setStats] = useState(null);
-  const [appointments, setAppointments] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
+  const { user } = useAuth();
+  const { canAccessBackOffice, canManageShop, shopId, staffProviderId } = getAdminPermissions(user);
+  const [result, setResult] = useState(null);
+  const [refreshCount, setRefreshCount] = useState(0);
   
   const [providers, setProviders] = useState([]);
+  const [providerError, setProviderError] = useState(null);
 
   // 視圖模式：預設為月視圖 ('month' | 'week')
   const [viewMode, setViewMode] = useState('month');
 
-  const [selectedProviderId, setSelectedProviderId] = useState(() => {
-    if (!isManager && user?.provider_id) {
-      return String(user.provider_id);
-    }
-    return 'all';
-  });
-
-  useEffect(() => {
-    if (!isManager && user?.provider_id) {
-      setSelectedProviderId(String(user.provider_id));
-    }
-  }, [isManager, user]);
+  const [managerProviderId, setSelectedProviderId] = useState('all');
+  const selectedProviderId = canManageShop ? managerProviderId : String(staffProviderId ?? '');
 
   const [currentDate, setCurrentDate] = useState(new Date());
-  const [selectedAppointment, setSelectedAppointment] = useState(null);
+  const [selection, setSelection] = useState(null);
 
   const safeFormatDate = useCallback((d) => {
     const year = d.getFullYear();
@@ -97,54 +90,50 @@ export const useAdminDashboard = () => {
 
   // 初始化載入美甲師清單
   useEffect(() => {
+    if (!canManageShop) return;
+    let active = true;
     const fetchProviders = async () => {
       try {
-        const res = await adminService.getProviders();
-        setProviders(res.data || res);
-      } catch (err) {
-        console.error("載入美甲師清單失敗", err);
+        const list = await adminService.getProviders(shopId);
+        if (active) setProviders(list);
+      } catch (error) {
+        if (active) setProviderError(getApiErrorMessage(error, '無法載入美甲師清單。'));
       }
     };
     fetchProviders();
-  }, []);
+    return () => { active = false; };
+  }, [canManageShop, shopId]);
 
   // 刷新核心數據（自動切換 月/週 請求區間）
-  const fetchDashboardData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const { startDate, endDate } = getDateRange(currentDate, viewMode);
-      
-      const [statsRes, calendarRes] = await Promise.all([
-        adminService.getDashboardStats(1, selectedProviderId),
-        adminService.getCalendarAppointments(startDate, endDate, 1, selectedProviderId)
-      ]);
-      
-      setStats(statsRes.data || statsRes);
-      setAppointments(calendarRes.data || calendarRes);
-    } catch (err) {
-      setError('載入後台數據失敗，請檢查後端連線。');
-    } finally {
-      setLoading(false);
-    }
-  }, [currentDate, viewMode, getDateRange, selectedProviderId]);
+  const query = useMemo(() => ({
+    ...getDateRange(currentDate, viewMode), shopId, providerId: selectedProviderId, refreshCount
+  }), [currentDate, viewMode, getDateRange, shopId, selectedProviderId, refreshCount]);
 
   useEffect(() => {
+    if (!canAccessBackOffice) return;
+    let active = true;
+    const fetchDashboardData = async () => {
+      const { startDate, endDate, providerId } = query;
+      try {
+        const [appointments, stats] = await Promise.all([
+          adminService.getCalendarAppointments(startDate, endDate, providerId),
+          adminService.getDashboardStats(providerId)
+        ]);
+        if (active) setResult({ query, appointments, stats });
+      } catch (error) {
+        if (active) setResult({ query, error: getApiErrorMessage(error, '無法載入後台數據，請稍後再試。') });
+      }
+    };
     fetchDashboardData();
-  }, [fetchDashboardData]);
+    return () => { active = false; };
+  }, [canAccessBackOffice, query]);
 
   // 智慧預選：當預約資料更新時保持或選擇第一筆
-  useEffect(() => {
-    setSelectedAppointment(prev => {
-      if (appointments.length === 0) return null;
-      const latestSnapshot = appointments.find(app => app.id === prev?.id);
-      if (window.innerWidth >= 1024) {
-        return latestSnapshot || appointments[0];
-      } else {
-        return latestSnapshot || null;
-      }
-    });
-  }, [appointments]);
+  const currentResult = result?.query === query ? result : null;
+  const appointments = currentResult?.appointments ?? emptyAppointments;
+  const defaultAppointment = selection?.appointments !== appointments && window.innerWidth >= 1024 ? appointments[0] : null;
+  const selectedAppointment = appointments.find(app => app.id === selection?.id) ?? defaultAppointment ?? null;
+  const setSelectedAppointment = (appointment) => setSelection({ id: appointment?.id, appointments });
 
   // 4. 智慧切換日期：依據當前模式切換月或週
   const navigateDate = (direction) => {
@@ -162,10 +151,10 @@ export const useAdminDashboard = () => {
   const navigateWeek = (direction) => navigateDate(direction);
 
   return {
-    stats,
+    stats: currentResult?.stats,
     appointments,
-    loading,
-    error,
+    loading: canAccessBackOffice && currentResult === null,
+    error: currentResult?.error || providerError,
     viewMode,
     setViewMode,
     currentDate,
@@ -179,6 +168,6 @@ export const useAdminDashboard = () => {
     setSelectedProviderId,
     navigateDate,
     navigateWeek,
-    refreshData: fetchDashboardData
+    refreshData: () => setRefreshCount(count => count + 1)
   };
 };

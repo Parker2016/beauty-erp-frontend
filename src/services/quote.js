@@ -11,12 +11,11 @@ export const quoteService = {
 
   /**
    * 取得店家目前的設計款價目表
-   * 對應 Django: GET /api/admin/design-prices/?shop_id={shopId}
-   * @param {number} [shopId=1] - 店家 ID
+   * 對應 Django: GET /api/admin/design-prices/
    * @returns {Promise<Array>} 價目清單 (包含 BASE, ADDON, STYLE, REMOVAL)
    */
-  getDesignPrices: (shopId = 1) => {
-    return http.get('admin/design-prices/', { params: { shop_id: shopId } });
+  getDesignPrices: () => {
+    return http.get('admin/design-prices/');
   },
 
   /**
@@ -41,7 +40,7 @@ export const quoteService = {
   /**
    * 批次更新/新增/刪除價目表項目
    * 對應 Django: POST /api/admin/design-prices/batch/
-   * @param {Object} payload - { shop_id, deleted_ids: [1,2], items: [...] }
+   * @param {Object} payload - { deleted_ids: [1,2], items: [...] }
    */
   batchUpdateDesignPrices: (payload) => http.post('admin/design-prices/batch/', payload),
   

@@ -1,6 +1,7 @@
 // src/pages/AdminDashboard.jsx
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
+import { getAdminPermissions } from '../utils/adminPermissions';
 import AdminCalendarView from '../components/AdminCalendarView'; 
 import AdminManagement from '../components/AdminManagement';     
 import QuickQuoteView from '../components/calculator/QuickQuoteView';
@@ -8,6 +9,7 @@ import ProviderSchedulePage from './ProviderSchedulePage';
 
 const AdminDashboard = () => {
   const { user, logout } = useAuth();
+  const { canAccessBackOffice, canManageShop } = getAdminPermissions(user);
   const [adminSubView, setAdminSubView] = useState('dashboard');
 
   return (
@@ -22,7 +24,7 @@ const AdminDashboard = () => {
             {user?.shop_name || '店面管理後台'}
           </h2>
           <p className="text-[10px] text-gray-400 font-medium mt-0.5">
-            登入者：{user?.username} ({user?.role === 'MANAGER' ? '店長' : '美甲師'})
+            登入者：{user?.username} ({canManageShop ? '店長' : '美甲師'})
           </p>
         </div>
 
@@ -53,7 +55,7 @@ const AdminDashboard = () => {
               <div className="overflow-hidden">
                 <p className="text-xs font-black text-gray-800 truncate">{user?.username}</p>
                 <div className="mt-0.5">
-                  {user?.role === 'MANAGER' ? (
+                  {canManageShop ? (
                     <span className="text-[9px] bg-amber-50 text-amber-700 font-extrabold px-1.5 py-0.5 rounded-md border border-amber-200/40">店長</span>
                   ) : (
                     <span className="text-[9px] bg-gray-100 text-gray-500 font-medium px-1.5 py-0.5 rounded-md">美甲師</span>
@@ -64,7 +66,7 @@ const AdminDashboard = () => {
           </div>
 
           {/* 導覽選單 */}
-          <nav className="space-y-1.5">
+          {canAccessBackOffice && <nav className="space-y-1.5">
             <button 
               onClick={() => setAdminSubView('dashboard')}
               className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl font-bold text-sm transition-all
@@ -94,9 +96,9 @@ const AdminDashboard = () => {
               className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl font-bold text-sm transition-all
                 ${adminSubView === 'management' ? 'bg-[#f4f1eb] text-[#8c7654]' : 'text-gray-500 hover:bg-gray-50'}`}
             >
-              <span>⚙️</span> <span>後台資料管理</span>
+              <span>⚙️</span> <span>{canManageShop ? '後台資料管理' : '預約紀錄與價目'}</span>
             </button>
-          </nav>
+          </nav>}
         </div>
 
         {/* 側邊欄底部：登出按鈕 */}
@@ -114,17 +116,18 @@ const AdminDashboard = () => {
       {/* ==========================================
         📦 3. 中央主內容路由渲染區
         ========================================== */}
-      <main className="flex-1 overflow-y-auto">
-        {adminSubView === 'dashboard' && <div className="p-4 md:p-8"><AdminCalendarView currentShopId={user?.shop_id} /></div>}
-        {adminSubView === 'management' && <div className="p-4 md:p-8"><AdminManagement currentShopId={user?.shop_id} /></div>}
-        {adminSubView === 'quote' && <QuickQuoteView currentShopId={user?.shop_id} />}
-        {adminSubView === 'shifts' && <div className="p-4 md:p-8"><ProviderSchedulePage currentShopId={user?.shop_id} /></div>}
+      <main key={`${user?.id}:${user?.shop_id}:${user?.role}:${user?.provider_id}`} className="flex-1 overflow-y-auto">
+        {!canAccessBackOffice && <p role="alert" className="p-8 text-sm font-bold text-red-500">此帳號尚未設定可用的店家或美甲師權限，請聯繫店長。</p>}
+        {canAccessBackOffice && adminSubView === 'dashboard' && <div className="p-4 md:p-8"><AdminCalendarView /></div>}
+        {canAccessBackOffice && adminSubView === 'management' && <div className="p-4 md:p-8"><AdminManagement /></div>}
+        {canAccessBackOffice && adminSubView === 'quote' && <QuickQuoteView />}
+        {canAccessBackOffice && adminSubView === 'shifts' && <div className="p-4 md:p-8"><ProviderSchedulePage /></div>}
       </main>
 
       {/* ==========================================
         📱 4. 手機版專屬：底部 App 級別導覽列
         ========================================== */}
-      <nav className="fixed bottom-0 left-0 right-0 h-16 bg-white border-t border-gray-100 grid grid-cols-4 z-50 md:hidden shadow-[0_-4px_20px_rgba(0,0,0,0.03)] pb-[env(safe-area-inset-bottom)]">
+      {canAccessBackOffice && <nav className="fixed bottom-0 left-0 right-0 h-16 bg-white border-t border-gray-100 grid grid-cols-4 z-50 md:hidden shadow-[0_-4px_20px_rgba(0,0,0,0.03)] pb-[env(safe-area-inset-bottom)]">
         <button
           onClick={() => setAdminSubView('dashboard')}
           className={`flex flex-col justify-center items-center space-y-0.5 transition-all active:scale-95
@@ -161,10 +164,10 @@ const AdminDashboard = () => {
             ${adminSubView === 'management' ? 'text-[#8c7654] font-black' : 'text-gray-400 font-medium'}`}
         >
           <span className="text-xl">⚙️</span>
-          <span className="text-[10px]">設定</span>
+          <span className="text-[10px]">{canManageShop ? '設定' : '紀錄與價目'}</span>
           {adminSubView === 'management' && <div className="w-4 h-0.5 bg-[#8c7654] rounded-full mt-0.5" />}
         </button>
-      </nav>
+      </nav>}
 
     </div>
   );
