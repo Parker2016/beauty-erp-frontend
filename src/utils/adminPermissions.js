@@ -10,3 +10,14 @@ export const getAdminPermissions = (user) => {
     staffProviderId
   };
 };
+
+const staffAppointmentFields = Object.freeze(['status', 'start_time', 'final_price', 'payment_method', 'record']);
+const managerAppointmentFields = Object.freeze([...staffAppointmentFields, 'memo', 'service_ids']);
+const noAppointmentFields = Object.freeze([]);
+
+export const getAppointmentEditableFields = (user, appointment) => {
+  const { shopId, canManageShop, staffProviderId } = getAdminPermissions(user);
+  if (!shopId || appointment?.shop_id !== shopId || !appointment.provider_id) return noAppointmentFields;
+  if (canManageShop) return managerAppointmentFields;
+  return appointment.provider_id === staffProviderId ? staffAppointmentFields : noAppointmentFields;
+};
