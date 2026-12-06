@@ -1,6 +1,7 @@
 // src/hooks/useBookingFlow.js
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { bookingService } from '../services/booking';
+import { toggleBookingService } from '../utils/bookingServices';
 import { getApiErrorMessage } from '../utils/error';
 import {
   formatDateKey, getMillisecondsUntilTaipeiMidnight, getTaipeiDate, getTaipeiTomorrowKey, isFutureTaipeiDate
@@ -164,10 +165,7 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
   };
 
   const toggleService = (serviceItem) => {
-    setSelectedServices(prev => {
-      const isExist = prev.some(item => item.id === serviceItem.id);
-      return isExist ? prev.filter(item => item.id !== serviceItem.id) : [...prev, serviceItem];
-    });
+    setSelectedServices(previous => toggleBookingService(previous, serviceItem));
   };
 
   const confirmServicesAndGoToAddons = () => {

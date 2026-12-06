@@ -74,6 +74,11 @@ const BookingPage = () => {
     }
   };
 
+  const handleToggleService = (service) => {
+    toggleService(service);
+    selectDate(null);
+  };
+
   const navigateMonth = (direction) => {
     setCurrentMonth(previous => addCalendarMonths(previous, direction));
     selectDate(null);
@@ -182,7 +187,7 @@ const BookingPage = () => {
             selectedProvider={selectedProvider}
             services={services}
             selectedServices={selectedServices}
-            onToggle={toggleService}
+            onToggle={handleToggleService}
             onContinue={confirmServicesAndGoToAddons}
           />
         )}

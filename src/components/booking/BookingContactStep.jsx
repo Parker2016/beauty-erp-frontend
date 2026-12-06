@@ -35,12 +35,12 @@ export default function BookingContactStep({ localForm, customerEmail, lineDispl
       </div>
 
       <div className="space-y-1">
-        <label className="text-xs font-bold text-gray-600 block">給美甲師的客製備註</label>
-        <textarea name="memo" rows="3" value={localForm.memo} onChange={onInputChange} placeholder="若有特定的美甲形狀喜好，或指甲邊緣有傷口需要小心，請在此告知..." className="w-full p-3 border border-gray-100 rounded-xl focus:outline-none focus:border-[#8c7654] bg-gray-50 text-sm resize-none leading-relaxed"></textarea>
+        <label className="text-xs font-bold text-gray-600 block">給操作人員的備註</label>
+        <textarea name="memo" rows="3" value={localForm.memo} onChange={onInputChange} placeholder="可填介紹人或有特定的美甲形狀喜好，或指甲邊緣有傷口需要小心，請在此告知..." className="w-full p-3 border border-gray-100 rounded-xl focus:outline-none focus:border-[#8c7654] bg-gray-50 text-sm resize-none leading-relaxed"></textarea>
       </div>
 
       <button type="submit" className="w-full py-3.5 bg-gray-900 text-white rounded-xl font-bold text-xs shadow-md hover:bg-black transition-all active:scale-95 pt-4">
-        下一頁：選擇指定美甲師 ➔
+        下一頁：選擇指定操作人員 ➔
       </button>
     </form>
   );
