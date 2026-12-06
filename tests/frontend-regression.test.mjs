@@ -1,0 +1,246 @@
+import assert from 'node:assert/strict';
+import { after, before, beforeEach, describe, test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { getAdminPermissions } from '../src/utils/adminPermissions.js';
+import { getApiErrorMessage } from '../src/utils/error.js';
+import {
+  addCalendarMonths, formatDateKey, formatTaipeiTime, getCalendarWeek, getTaipeiDate,
+} from '../src/utils/taipeiDate.js';
+
+test('店長、已指派員工與訪客使用各自的權限範圍', () => {
+  assert.deepEqual(getAdminPermissions({ role: 'MANAGER', shop_id: 18, provider_id: 41 }), {
+    shopId: 18, canAccessBackOffice: true, canManageShop: true, staffProviderId: null,
+  });
+  assert.deepEqual(getAdminPermissions({ role: 'STAFF', shop_id: 18, provider_id: 41 }), {
+    shopId: 18, canAccessBackOffice: true, canManageShop: false, staffProviderId: 41,
+  });
+  for (const user of [null, { role: 'STAFF', shop_id: 18 }, { role: 'CUSTOMER', shop_id: 18, provider_id: 41 }]) {
+    const permissions = getAdminPermissions(user);
+    assert.equal(permissions.canAccessBackOffice, false);
+    assert.equal(permissions.canManageShop, false);
+    assert.equal(permissions.staffProviderId, null);
+  }
+});
+
+test('DRF 錯誤解析保留主要訊息、欄位陣列與網路錯誤', () => {
+  const fallback = '請稍後再試';
+  const cases = [
+    [{ response: { data: { error: '最多 90 天', detail: '次要訊息' } } }, '最多 90 天'],
+    [{ response: { data: { detail: ['沒有權限'] } } }, '沒有權限'],
+    [{ response: { data: { non_field_errors: ['時段衝突'] } } }, '時段衝突'],
+    [{ response: { data: { service_ids: ['必填'], record: { image_url: ['格式錯誤', '必填'] } } } }, '必填、格式錯誤'],
+    [{ response: { data: '找不到預約' } }, '找不到預約'],
+    [{ response: { data: '<html>Proxy error</html>' } }, fallback],
+    [{ code: 'ERR_NETWORK' }, '網路連線異常，請確認網路後再試。'],
+  ];
+  for (const [error, expected] of cases) assert.equal(getApiErrorMessage(error, fallback), expected);
+});
+
+test('台北凌晨的週界與月底切月不受瀏覽器時區影響', (t) => {
+  const previous = process.env.TZ;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+
+  const midnight = new Date('2026-02-02T00:30:00+08:00');
+  for (const timeZone of ['Asia/Taipei', 'America/Los_Angeles']) {
+    process.env.TZ = timeZone;
+    const week = getCalendarWeek(getTaipeiDate(midnight)).map(formatDateKey);
+    assert.equal(week[0], '2026-02-02', timeZone);
+    assert.equal(week[6], '2026-02-08', timeZone);
+    assert.equal(formatTaipeiTime('2026-02-01T16:30:00Z'), '00:30', timeZone);
+    assert.equal(formatDateKey(addCalendarMonths(new Date(2026, 0, 31), 1)), '2026-02-01', timeZone);
+    assert.equal(formatDateKey(addCalendarMonths(new Date(2026, 11, 31), 1)), '2027-01-01', timeZone);
+  }
+});
+
+describe('JWT 請求與工作階段', () => {
+  const user = { id: 5, role: 'STAFF', shop_id: 18, provider_id: 41 };
+  const keys = ['access_token', 'refresh_token', 'user_profile'];
+  const storage = new Map();
+  let http;
+  let session;
+  let requests;
+  let originalAdapter;
+  let originalStorage;
+
+  before(async () => {
+    originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: key => storage.get(key) ?? null,
+        setItem: (key, value) => storage.set(key, String(value)),
+        removeItem: key => storage.delete(key),
+      },
+    });
+    ({ default: http } = await import('../src/utils/http.js'));
+    session = await import('../src/utils/session.js');
+    originalAdapter = http.defaults.adapter;
+  });
+
+  after(() => {
+    if (http) http.defaults.adapter = originalAdapter;
+    session?.clearSession();
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else delete globalThis.localStorage;
+  });
+
+  beforeEach(() => {
+    requests = [];
+    session.startSession({ user, access: 'old-access', refresh: 'old-refresh' });
+    http.defaults.adapter = config => new Promise((resolve, reject) => {
+      const response = (status, data) => ({ config, status, data, headers: {} });
+      requests.push({
+        config,
+        authorization: config.headers.get('Authorization'),
+        respond: data => resolve(response(200, data)),
+        reject: (status, data = {}) => reject(Object.assign(new Error(`HTTP ${status}`), { config, response: response(status, data) })),
+        timeout: () => reject(Object.assign(new Error('Mock timeout'), { code: 'ECONNABORTED', config })),
+      });
+    });
+  });
+
+  const refreshRequests = () => requests.filter(({ config }) => config.url === 'auth/refresh/');
+
+  test('公開預約端點與認證端點移除 Authorization，同路徑的管理寫入仍帶 JWT', async () => {
+    const anonymous = [
+      ['get', 'providers/'],
+      ['get', '/api/providers/41/services/'],
+      ['get', 'providers/41/month_availability/?month=2'],
+      ['get', 'providers/41/available_slots/'],
+      ['post', 'appointments/'],
+      ['post', 'auth/login/'],
+      ['post', 'auth/refresh/'],
+    ];
+    const secured = [
+      ['post', 'providers/'],
+      ['put', 'providers/41/'],
+      ['patch', 'providers/41/'],
+      ['delete', 'providers/41/'],
+      ['get', 'appointments/'],
+    ];
+    const done = [...anonymous, ...secured].map(([method, url]) => http({
+      method, url, headers: { authorization: 'Bearer caller-token' },
+    }));
+    assert.equal(requests.length, done.length);
+    requests.forEach((request, index) => {
+      assert.equal(request.authorization, index < anonymous.length ? undefined : 'Bearer old-access', request.config.url);
+      request.respond({});
+    });
+    await Promise.all(done);
+  });
+
+  test('登入密碼錯誤與公開請求的 401 不觸發刷新', async () => {
+    for (const [method, url] of [['post', 'auth/login/'], ['get', 'providers/']]) {
+      const result = http({ method, url });
+      requests.at(-1).reject(401, { detail: '驗證失敗' });
+      await assert.rejects(result, error => error.response?.status === 401);
+    }
+    assert.equal(refreshRequests().length, 0);
+    assert.equal(storage.get('refresh_token'), 'old-refresh');
+  });
+
+  test('併發 401 共用刷新，重試請求保留方法和資料', async () => {
+    const pending = [
+      http.get('admin/calendar/'),
+      http.get('admin/stats/'),
+      http.patch('providers/41/', { name: '測試' }),
+    ];
+    requests.slice().forEach(request => request.reject(401));
+    await setImmediate();
+
+    assert.equal(refreshRequests().length, 1);
+    const [refresh] = refreshRequests();
+    assert.equal(refresh.config.timeout, http.defaults.timeout);
+    assert.equal(refresh.authorization, undefined);
+    assert.deepEqual(JSON.parse(refresh.config.data), { refresh: 'old-refresh' });
+    refresh.respond({ access: 'new-access', refresh: 'rotated-refresh' });
+    await setImmediate();
+
+    const retries = requests.slice(4);
+    assert.equal(retries.length, pending.length);
+    assert.equal(retries[2].config.method, 'patch');
+    assert.deepEqual(JSON.parse(retries[2].config.data), { name: '測試' });
+    retries.forEach(request => {
+      assert.equal(request.authorization, 'Bearer new-access');
+      request.respond({ ok: true });
+    });
+    assert.deepEqual(await Promise.all(pending), [{ ok: true }, { ok: true }, { ok: true }]);
+    assert.equal(storage.get('refresh_token'), 'rotated-refresh');
+    assert.equal(session.getSession().token, 'new-access');
+  });
+
+  test('刷新後晚到的舊 401 使用新 Token，重試再遇 401 也會停止', async () => {
+    const first = http.get('admin/calendar/');
+    const late = http.get('admin/stats/');
+    const [original, old] = requests;
+    original.reject(401);
+    await setImmediate();
+    refreshRequests()[0].respond({ access: 'new-access' });
+    await setImmediate();
+    requests.at(-1).respond({ ok: true });
+    await first;
+
+    old.reject(401);
+    await setImmediate();
+    const retry = requests.at(-1);
+    assert.equal(retry.config.url, 'admin/stats/');
+    assert.equal(retry.authorization, 'Bearer new-access');
+    retry.reject(401);
+    await assert.rejects(late, error => error.response?.status === 401);
+    assert.equal(refreshRequests().length, 1);
+  });
+
+  test('登出後才收到的刷新成功回應不會重新登入', async () => {
+    const pending = http.get('admin/calendar/');
+    requests[0].reject(401);
+    await setImmediate();
+    const generation = session.getSession().generation;
+    session.clearSession();
+    assert.equal(session.getSession().generation, generation + 1);
+    assert.ok(keys.every(key => !storage.has(key)));
+
+    refreshRequests()[0].respond({ access: 'late-access', refresh: 'late-refresh' });
+    await assert.rejects(pending, { code: 'ERR_CANCELED' });
+    assert.ok(keys.every(key => !storage.has(key)));
+    assert.deepEqual(session.getSession(), { user: null, token: null, generation: generation + 1 });
+    assert.equal(requests.length, 2);
+  });
+
+  test('刷新回 403 清除憑證並通知登入狀態變更', async (t) => {
+    const changes = [];
+    t.after(session.subscribeSession(() => changes.push(session.getSession())));
+    const pending = http.get('admin/calendar/');
+    requests[0].reject(401);
+    await setImmediate();
+    refreshRequests()[0].reject(403);
+    await assert.rejects(pending, error => error.response?.status === 403);
+    assert.equal(refreshRequests().length, 1);
+    assert.ok(keys.every(key => !storage.has(key)));
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].user, null);
+    assert.equal(changes[0].token, null);
+  });
+
+  test('刷新逾時保留憑證，下次受保護請求仍可刷新', async () => {
+    const pending = http.get('admin/calendar/');
+    requests[0].reject(401);
+    await setImmediate();
+    refreshRequests()[0].timeout();
+    await assert.rejects(pending, { code: 'ECONNABORTED' });
+    assert.equal(storage.get('refresh_token'), 'old-refresh');
+    assert.equal(session.getSession().token, 'old-access');
+
+    const next = http.get('admin/stats/');
+    requests.at(-1).reject(401);
+    await setImmediate();
+    assert.equal(refreshRequests().length, 2);
+    refreshRequests()[1].respond({ access: 'new-access' });
+    await setImmediate();
+    assert.equal(requests.at(-1).authorization, 'Bearer new-access');
+    requests.at(-1).respond({ ok: true });
+    assert.deepEqual(await next, { ok: true });
+  });
+});

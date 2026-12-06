@@ -1,6 +1,6 @@
 // src/components/modals/BatchShiftModal.jsx
-import React, { useState } from 'react';
-import { useProviderShifts } from '../../hooks/useProviderShifts';
+import { useState } from 'react';
+import { formatDateKey, getTaipeiDate } from '../../utils/taipeiDate';
 
 const WEEKDAYS = [
     { id: 1, label: '週一' },
@@ -12,13 +12,10 @@ const WEEKDAYS = [
     { id: 0, label: '週日' },
 ];
 
-const BatchShiftModal = ({ isOpen, onClose, selectedProviderId, providerName, onSuccess }) => {
-    const { batchGenerateMonthShifts, saving } = useProviderShifts();
-    
+const BatchShiftModal = ({ isOpen, onClose, selectedProviderId, providerName, onSave, saving, onSuccess }) => {
     // 預設帶入當前年月
-    const currentDate = new Date();
-    const [year, setYear] = useState(currentDate.getFullYear());
-    const [month, setMonth] = useState(currentDate.getMonth() + 1);
+    const [year, setYear] = useState(() => getTaipeiDate().getFullYear());
+    const [month, setMonth] = useState(() => getTaipeiDate().getMonth() + 1);
 
     // 週一至週日獨立週常態設定
     const [weeklySchedule, setWeeklySchedule] = useState({
@@ -98,6 +95,7 @@ const BatchShiftModal = ({ isOpen, onClose, selectedProviderId, providerName, on
     // 送出表單：展開整月班表
     const handleSubmit = async (e) => {
         e.preventDefault();
+        if (saving) return;
         
         const y = Number(year);
         const m = Number(month);
@@ -109,7 +107,7 @@ const BatchShiftModal = ({ isOpen, onClose, selectedProviderId, providerName, on
             const dayOfWeek = dateObj.getDay();
             const dayConfig = weeklySchedule[dayOfWeek];
 
-            const dateStr = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            const dateStr = formatDateKey(dateObj);
             
             const breaks = (!dayConfig.isOff && dayConfig.breakTimes && dayConfig.breakTimes.length > 0)
                 ? dayConfig.breakTimes
@@ -131,7 +129,7 @@ const BatchShiftModal = ({ isOpen, onClose, selectedProviderId, providerName, on
             });
         }
 
-        const success = await batchGenerateMonthShifts({
+        const success = await onSave({
             providerId: selectedProviderId,
             shifts: shifts
         });
@@ -155,7 +153,8 @@ const BatchShiftModal = ({ isOpen, onClose, selectedProviderId, providerName, on
                         </p>
                     </div>
                     <button 
-                        onClick={onClose} 
+                        onClick={onClose}
+                        disabled={saving}
                         className="text-gray-400 hover:text-gray-600 font-bold text-lg p-1"
                     >
                         ✕
@@ -314,6 +313,7 @@ const BatchShiftModal = ({ isOpen, onClose, selectedProviderId, providerName, on
                         <button 
                             type="button" 
                             onClick={onClose}
+                            disabled={saving}
                             className="flex-1 py-2.5 bg-gray-100 text-gray-600 text-xs font-bold rounded-xl hover:bg-gray-200 transition-colors"
                         >
                             取消

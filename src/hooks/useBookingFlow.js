@@ -1,47 +1,104 @@
 // src/hooks/useBookingFlow.js
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { bookingService } from '../services/booking';
+import { getApiErrorMessage } from '../utils/error';
 
-export const useBookingFlow = () => {
+const emptyStatus = {};
+const emptySlots = [];
+const emptyCustomer = { name: '', phone: '', email: '', birthday: '', memo: '' };
+
+export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
   const [providers, setProviders] = useState([]);
   const [services, setServices] = useState([]);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isServicesLoading, setIsServicesLoading] = useState(false);
   const [error, setError] = useState(null);
-
-  // 1. 月度可用狀態與載入狀態
-  const [monthStatus, setMonthStatus] = useState({});
-  const [isMonthLoading, setIsMonthLoading] = useState(false);
-
-  const [availableSlots, setAvailableSlots] = useState([]);
-  const [isSlotsLoading, setIsSlotsLoading] = useState(false);
-
-  // 0毫秒記憶體鎖 + 全螢幕遮罩 State
-  const isSubmitLockedRef = useRef(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [monthResult, setMonthResult] = useState(null);
+  const [dayResult, setDayResult] = useState(null);
+  const servicesRequest = useRef(null);
 
   const [step, setStep] = useState(1);
-  const [customerData, setCustomerData] = useState({
-    name: '', phone: '', email: '', birthday: '', memo: ''
-  });
-
+  const [customerData, setCustomerData] = useState(emptyCustomer);
   const [selectedProvider, setSelectedProvider] = useState(null);
   const [selectedServices, setSelectedServices] = useState([]);
   const [selectedAddons, setSelectedAddons] = useState([]);
 
   useEffect(() => {
+    const controller = new AbortController();
     const fetchProviders = async () => {
-      setIsLoading(true);
       try {
-        const data = await bookingService.getProviders();
-        setProviders(data);
+        const data = await bookingService.getProviders(controller.signal);
+        if (!controller.signal.aborted) setProviders(data);
       } catch (err) {
-        setError('無法載入人員資料，請稍後再試');
+        if (!controller.signal.aborted) setError(getApiErrorMessage(err, '無法載入人員資料，請稍後再試。'));
       } finally {
-        setIsLoading(false);
+        if (!controller.signal.aborted) setIsLoading(false);
       }
     };
     fetchProviders();
+    return () => controller.abort();
   }, []);
+
+  useEffect(() => () => servicesRequest.current?.abort(), []);
+
+  const providerId = selectedProvider?.id;
+  const year = calendarMonth.getFullYear();
+  const month = calendarMonth.getMonth() + 1;
+  const monthQuery = useMemo(() => step === 5 && providerId && selectedServices.length ? {
+    providerId,
+    year,
+    month,
+    serviceIds: selectedServices.map(service => service.id),
+    addonIds: selectedAddons.map(addon => addon.id)
+  } : null, [step, providerId, year, month, selectedServices, selectedAddons]);
+
+  useEffect(() => {
+    if (!monthQuery) return;
+    const controller = new AbortController();
+    const fetchMonth = async () => {
+      const { providerId, year, month, serviceIds, addonIds } = monthQuery;
+      try {
+        const data = await bookingService.getMonthAvailability(providerId, year, month, serviceIds, addonIds, controller.signal);
+        if (!data?.month_status || typeof data.month_status !== 'object') throw new Error('月空檔格式錯誤。');
+        if (!controller.signal.aborted) setMonthResult({ query: monthQuery, data });
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setMonthResult({ query: monthQuery, error: getApiErrorMessage(err, '無法載入整月空檔，請稍後再試。') });
+        }
+      }
+    };
+    fetchMonth();
+    return () => controller.abort();
+  }, [monthQuery]);
+
+  const currentMonthResult = monthResult?.query === monthQuery ? monthResult : null;
+  const monthStatus = currentMonthResult?.data?.month_status ?? emptyStatus;
+  const candidateDate = requestedDate ?? currentMonthResult?.data?.first_available_date;
+  const selectedDate = monthStatus[candidateDate] === 'AVAILABLE' ? candidateDate : null;
+  const dayQuery = useMemo(() => monthQuery && selectedDate ? { monthQuery, date: selectedDate } : null, [monthQuery, selectedDate]);
+
+  useEffect(() => {
+    if (!dayQuery) return;
+    const controller = new AbortController();
+    const fetchSlots = async () => {
+      const { providerId, serviceIds, addonIds } = dayQuery.monthQuery;
+      try {
+        const data = await bookingService.getAvailableSlots(providerId, serviceIds, dayQuery.date, addonIds, controller.signal);
+        const slots = data.filter(slot => typeof slot?.start_time === 'string'
+          && /(?:Z|[+-]\d{2}:\d{2})$/i.test(slot.start_time) && Number.isFinite(Date.parse(slot.start_time)));
+        if (!controller.signal.aborted) setDayResult({ query: dayQuery, slots });
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setDayResult({ query: dayQuery, error: getApiErrorMessage(err, '無法載入當日空檔，請更換日期或稍後再試。') });
+        }
+      }
+    };
+    fetchSlots();
+    return () => controller.abort();
+  }, [dayQuery]);
+
+  const currentDayResult = dayResult?.query === dayQuery ? dayResult : null;
+  const availableSlots = currentDayResult?.slots ?? emptySlots;
 
   const submitCustomerData = (data) => {
     setCustomerData(data);
@@ -50,20 +107,28 @@ export const useBookingFlow = () => {
   };
 
   const selectProvider = async (provider) => {
+    servicesRequest.current?.abort();
+    const controller = new AbortController();
+    servicesRequest.current = controller;
     setSelectedProvider(provider);
-    setIsLoading(true);
+    setIsServicesLoading(true);
     setError(null);
     try {
-      const data = await bookingService.getServicesByProvider(provider.id);
+      const data = await bookingService.getServicesByProvider(provider.id, controller.signal);
+      if (controller.signal.aborted) return;
       setServices(data);
       setSelectedServices([]);
       setSelectedAddons([]);
-      setMonthStatus({});
       setStep(3);
     } catch (err) {
-      setError('無法載入該美甲師的造型服務項目，請換人試試或稍後再試。');
+      if (!controller.signal.aborted) {
+        setError(getApiErrorMessage(err, '無法載入該美甲師的服務項目，請換人試試或稍後再試。'));
+      }
     } finally {
-      setIsLoading(false);
+      if (!controller.signal.aborted) {
+        servicesRequest.current = null;
+        setIsServicesLoading(false);
+      }
     }
   };
 
@@ -82,8 +147,6 @@ export const useBookingFlow = () => {
     setStep(4);
     setError(null);
     setSelectedAddons([]);
-    setMonthStatus({});
-    setAvailableSlots([]);
   };
 
   const toggleAddon = (addonItem) => {
@@ -98,73 +161,22 @@ export const useBookingFlow = () => {
     setError(null);
   };
 
-  // 2. 核心新增：抓取指定年月份的整月可用狀態 (AVAILABLE / FULL / OFF / PAST)
-  const fetchMonthAvailability = useCallback(async (providerId, year, month) => {
-    setIsMonthLoading(true);
-    setError(null);
-    try {
-      const serviceIds = (selectedServices || []).map(s => s.id);
-      const addonIds = (selectedAddons || []).map(a => a.id);
-      const res = await bookingService.getMonthAvailability(providerId, year, month, serviceIds, addonIds);
-
-      const data = res?.data || res || {};
-      const statusMap = data.month_status || {};
-      setMonthStatus(statusMap);
-
-      return data.first_available_date || null;
-    } catch (err) {
-      console.error('整月空檔狀態撈取發生錯誤:', err);
-      setMonthStatus({});
-      return null;
-    } finally {
-      setIsMonthLoading(false);
-    }
-  }, [selectedServices, selectedAddons]);
-
-  // 抓取單日具體可用時段
-  const fetchAvailableSlots = useCallback(async (providerId, dateString) => {
-    setIsSlotsLoading(true);
-    setError(null);
-    try {
-      const serviceIds = (selectedServices || []).map(s => s.id);
-      const addonIds = (selectedAddons || []).map(a => a.id);
-      const res = await bookingService.getAvailableSlots(providerId, serviceIds, dateString, addonIds);
-
-      const rawSlots = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : []);
-      const pureTimes = rawSlots
-        .map(slot => (slot?.start_time ? slot.start_time.substring(11, 16) : null))
-        .filter(Boolean);
-
-      setAvailableSlots(pureTimes);
-    } catch (err) {
-      console.error('❌ 時段撈取發生錯誤:', err);
-      setError('無法撈取該日期的可用時段，請更換日期試試');
-      setAvailableSlots([]);
-    } finally {
-      setIsSlotsLoading(false);
-    }
-  }, [selectedServices, selectedAddons]);
-
-  // 防爆連點預約送出
   const submitBooking = async (startTime, liffUser) => {
-    if (isSubmitLockedRef.current) {
-      console.warn('⚠️ [防爆連點] 點擊過快，第二次請求被源頭鎖成功攔截！');
+    const lineUid = typeof liffUser?.lineUid === 'string' ? liffUser.lineUid.trim() : '';
+    if (!liffUser?.isLoggedIn || !lineUid) {
+      setError('無法確認 LINE 身分，請重新整理頁面並登入 LINE 後再送出預約。');
       return false;
     }
+    if (!availableSlots.some(slot => slot.start_time === startTime)) return false;
 
-    isSubmitLockedRef.current = true;
-    setIsSubmitting(true);
     setError(null);
-
     try {
-      const serviceIds = selectedServices.map(s => s.id);
-      const addonIds = selectedAddons.map(a => a.id);
-      const lineDisplayName = liffUser?.lineDisplayName || liffUser?.name || '無';
+      const lineDisplayName = liffUser.lineDisplayName || liffUser.name || '無';
       const payload = {
-        provider_id: selectedProvider.id,
-        service_ids: serviceIds,
-        addon_ids: addonIds,
-        line_uid: liffUser?.lineUid || `line_user_${Date.now()}`,
+        provider_id: providerId,
+        service_ids: selectedServices.map(service => service.id),
+        addon_ids: selectedAddons.map(addon => addon.id),
+        line_uid: lineUid,
         line_display_name: lineDisplayName === '無' ? '' : lineDisplayName,
         customer_name: customerData.name,
         customer_phone: customerData.phone,
@@ -174,50 +186,30 @@ export const useBookingFlow = () => {
       };
 
       await bookingService.createAppointment(payload);
-      
       setStep(6);
       return true;
-
     } catch (err) {
-      console.error('❌ 預約失敗:', err);
-      
-      const rawErr = err.response?.data;
-      let errorMsg = '預約失敗，這個時段剛剛被別人搶先一步劃走了！';
-
-      if (typeof rawErr === 'string') {
-        errorMsg = rawErr;
-      } else if (rawErr?.detail) {
-        errorMsg = rawErr.detail;
-      } else if (rawErr?.start_time) {
-        errorMsg = Array.isArray(rawErr.start_time) ? rawErr.start_time[0] : rawErr.start_time;
-      } else if (rawErr?.non_field_errors) {
-        errorMsg = Array.isArray(rawErr.non_field_errors) ? rawErr.non_field_errors[0] : rawErr.non_field_errors;
-      }
-
-      setError(errorMsg);
+      setError(getApiErrorMessage(err, '預約失敗，請稍後再試。'));
       return false;
-
-    } finally {
-      isSubmitLockedRef.current = false;
-      setIsSubmitting(false);
     }
   };
 
   const goBack = () => {
-    setStep((prev) => prev - 1);
+    if (step === 2) {
+      servicesRequest.current?.abort();
+      servicesRequest.current = null;
+      setIsServicesLoading(false);
+    }
+    setStep(previous => previous - 1);
     setError(null);
   };
 
   const resetFlow = () => {
-    isSubmitLockedRef.current = false;
-    setIsSubmitting(false);
     setStep(1);
-    setCustomerData({ name: '', phone: '', email: '', birthday: '', memo: '' });
+    setCustomerData(emptyCustomer);
     setSelectedProvider(null);
     setSelectedServices([]);
     setSelectedAddons([]);
-    setMonthStatus({});
-    setAvailableSlots([]);
     setError(null);
   };
 
@@ -225,20 +217,19 @@ export const useBookingFlow = () => {
     providers,
     services,
     isLoading,
-    isSubmitting,
+    isServicesLoading,
     error,
     step,
-    setStep,
-    customerData,
     selectedProvider,
     selectedServices,
     selectedAddons,
     monthStatus,
-    isMonthLoading,
+    isMonthLoading: Boolean(monthQuery && !currentMonthResult),
+    monthError: currentMonthResult?.error,
+    selectedDate,
     availableSlots,
-    isSlotsLoading,
-    fetchMonthAvailability,
-    fetchAvailableSlots,
+    isSlotsLoading: Boolean(dayQuery && !currentDayResult),
+    slotsError: currentDayResult?.error,
     submitCustomerData,
     selectProvider,
     toggleService,
@@ -247,6 +238,6 @@ export const useBookingFlow = () => {
     confirmAddonsAndGoToCalendar,
     submitBooking,
     resetFlow,
-    goBack,
+    goBack
   };
 };

@@ -1,5 +1,5 @@
 // src/components/BookingNoticeModal.jsx
-import React, { useState } from 'react';
+import { useState } from 'react';
 
 export const BookingNoticeModal = ({ isOpen, onConfirm }) => {
   const [isAgreed, setIsAgreed] = useState(false);

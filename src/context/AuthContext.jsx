@@ -1,56 +1,21 @@
-import React, { createContext, useState, useEffect } from 'react';
+import { useSyncExternalStore } from 'react';
 import { authService } from '../services/auth';
-
-export const AuthContext = createContext(null);
+import { clearSession, getSession, startSession, subscribeSession } from '../utils/session';
+import { AuthContext } from './authState';
 
 export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(null);
-  const [token, setToken] = useState(null);
-  const [isLoading, setIsLoading] = useState(true);
-
-  useEffect(() => {
-    const storedToken = localStorage.getItem('access_token');
-    const storedUser = localStorage.getItem('user_profile');
-
-    if (storedToken && storedUser) {
-      try {
-        setToken(storedToken);
-        setUser(JSON.parse(storedUser));
-      } catch (e) {
-        console.error('本地使用者資料格式錯誤，已自動清除:', e);
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
-        localStorage.removeItem('user_profile');
-      }
-    }
-    setIsLoading(false);
-  }, []);
+  const { user, token } = useSyncExternalStore(subscribeSession, getSession);
 
   const login = async (username, password) => {
-    try {
-      const res = await authService.login(username, password);
-      const { access, refresh, user: userData } = res;
-
-      localStorage.setItem('access_token', access);
-      localStorage.setItem('refresh_token', refresh);
-      localStorage.setItem('user_profile', JSON.stringify(userData));
-
-      setToken(access);
-      setUser(userData);
-
-      return userData;
-    } catch (error) {
-      throw error;
+    const { generation } = getSession();
+    const credentials = await authService.login(username, password);
+    if (generation !== getSession().generation) throw new Error('登入工作階段已變更，請重新登入。');
+    if (!credentials?.access || !credentials?.refresh || !credentials?.user) {
+      throw new Error('登入回應缺少必要資料。');
     }
-  };
 
-  const logout = () => {
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('user_profile');
-
-    setToken(null);
-    setUser(null);
+    startSession(credentials);
+    return credentials.user;
   };
 
   const value = {
@@ -59,14 +24,10 @@ export const AuthProvider = ({ children }) => {
     shopId: user?.shop_id || null,
     isManager: user?.role === 'MANAGER',
     isAuthenticated: !!user && !!token,
-    isLoading,
+    isLoading: false,
     login,
-    logout
+    logout: clearSession
   };
 
-  return (
-    <AuthContext.Provider value={value}>
-      {!isLoading && children}
-    </AuthContext.Provider>
-  );
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };

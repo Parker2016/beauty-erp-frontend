@@ -1,5 +1,4 @@
 // src/components/ServiceItemModal.jsx
-import React from 'react';
 
 const ServiceItemModal = ({
   isOpen, onClose, formData, setFormData, providerOptions,

@@ -1,13 +1,14 @@
 // src/components/ProviderManagement.jsx
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { adminService } from '../services/admin';
+import { getApiErrorMessage } from '../utils/error';
 
-const ProviderManagement = () => {
+const ProviderManagement = ({ shopId }) => {
   // ==========================================
   // 1. 狀態宣告
   // ==========================================
   const [providers, setProviders] = useState([]);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
@@ -18,23 +19,14 @@ const ProviderManagement = () => {
     is_manager: false
   });
 
-  const loadProviders = async () => {
-    setIsLoading(true);
-    try {
-      const data = await adminService.getProviders();
-      // 相容性解包防禦
-      const list = Array.isArray(data) ? data : (data?.data || []);
-      setProviders(list);
-    } catch (err) {
-      alert('無法取得人員名單，請確認網絡或帳號權限。');
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const loadProviders = useCallback(() => adminService.getProviders(shopId)
+    .then(setProviders)
+    .catch(err => alert(getApiErrorMessage(err, '無法取得人員名單，請稍後再試。')))
+    .finally(() => setIsLoading(false)), [shopId]);
 
   useEffect(() => {
     loadProviders();
-  }, []);
+  }, [loadProviders]);
 
   // ==========================================
   // 2. 表單與 Modal 操作邏輯 (全數改為 API 串接)
@@ -63,17 +55,14 @@ const ProviderManagement = () => {
         await adminService.updateProvider(editingId, formData);
       } else {
         // 【新增邏輯】POST API 到 Django 後端
-        const payload = {
-          shop_id: 1, // 預設店鋪 ID
-          ...formData
-        };
-        await adminService.createProvider(payload);
+        await adminService.createProvider(formData);
       }
 
       setIsModalOpen(false);
+      setIsLoading(true);
       await loadProviders(); // 成功後向伺服器重撈最新資料，確保全域資料對齊！
     } catch (err) {
-      const errorDetail = err.response?.data?.detail || err.response?.data?.name?.[0] || '儲存失敗，請再試一次。';
+      const errorDetail = getApiErrorMessage(err, '儲存失敗，請再試一次。');
       alert(`操作失敗: ${errorDetail}`);
     } finally {
       setIsSubmitting(false);
@@ -86,9 +75,10 @@ const ProviderManagement = () => {
       try {
         await adminService.deleteProvider(id);
         // 成功後向伺服器重新載入列表
+        setIsLoading(true);
         await loadProviders();
       } catch (err) {
-        alert(err.response?.data?.detail || '刪除失敗，該人員可能尚有綁定的預約紀錄。');
+        alert(getApiErrorMessage(err, '刪除失敗，該人員可能尚有綁定的預約紀錄。'));
       }
     }
   };

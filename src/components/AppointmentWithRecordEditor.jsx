@@ -1,5 +1,4 @@
 // src/components/AppointmentWithRecordEditor.jsx
-import React from 'react';
 import { useAppointmentManagement } from '../hooks/useAppointmentManagement';
 import AppointmentEditModal from './AppointmentEditModal';
 

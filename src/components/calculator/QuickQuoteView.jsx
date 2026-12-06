@@ -1,5 +1,4 @@
 // src/components/calculator/QuickQuoteView.jsx
-import React from 'react';
 import { useDesignCalculator } from '../../hooks/useDesignCalculator';
 import DesignCalculatorUI from './DesignCalculatorUI';
 

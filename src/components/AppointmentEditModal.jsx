@@ -1,69 +1,125 @@
 // src/components/AppointmentEditModal.jsx
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { adminService } from '../services/admin';
+import { useAuth } from '../hooks/useAuth';
+import { getAdminPermissions } from '../utils/adminPermissions';
+import { getApiErrorMessage } from '../utils/error';
 import AppointmentCalculatorModal from './calculator/AppointmentCalculatorModal';
 
-const AppointmentEditModal = ({ appointment, isOpen, onClose, onRefresh }) => {
-    if (!isOpen || !appointment) return null;
+const panelClassName = 'bg-white w-full max-w-2xl rounded-3xl shadow-2xl overflow-hidden relative z-10 max-h-[90vh] flex flex-col animate-fade-in-up';
 
-    // 在彈窗內部獨立接管表單狀態
-    const [formState, setFormState] = useState({
-        status: '',
-        start_time: '',
-        final_price: '',
-        materials_note: '',
-        image_url: ''
-    });
+const AppointmentEditor = ({ appointmentId, canManageShop, onClose, onRefresh }) => {
+    const [detail, setDetail] = useState(null);
+    const [loadAttempt, setLoadAttempt] = useState(0);
+    const [formChanges, setFormChanges] = useState({});
     const [isSaving, setIsSaving] = useState(false);
     const [error, setError] = useState(null);
     const [isCalcOpen, setIsCalcOpen] = useState(false);
     const [isCopied, setIsCopied] = useState(false); // 💡 一鍵複製回饋狀態
 
-    // 當傳入的預約單改變時，重新初始化內部狀態
     useEffect(() => {
-        setFormState({
-            status: appointment.status || 'PENDING',
-            start_time: appointment.start_time ? appointment.start_time.replace(' ', 'T').substring(0, 16) : '',
-            final_price: appointment.final_price ?? '',
-            materials_note: appointment.record?.materials_note || '',
-            image_url: appointment.record?.image_url || ''
-        });
-        setError(null);
-        setIsCopied(false);
-    }, [appointment]);
+        const controller = new AbortController();
+
+        const loadAppointment = async () => {
+            try {
+                const appointment = await adminService.getAppointmentWithRecord(appointmentId, controller.signal);
+                if (Number(appointment?.id) !== Number(appointmentId) || !Object.hasOwn(appointment, 'record')) {
+                    throw new Error('預約與施作紀錄明細不完整。');
+                }
+                if (!controller.signal.aborted) setDetail({ appointment });
+            } catch (error) {
+                if (!controller.signal.aborted) {
+                    setDetail({ error: getApiErrorMessage(error, '無法載入預約與施作紀錄，請重試。') });
+                }
+            }
+        };
+
+        loadAppointment();
+        return () => controller.abort();
+    }, [appointmentId, loadAttempt]);
+
+    const retryLoad = () => {
+        setDetail(null);
+        setLoadAttempt(attempt => attempt + 1);
+    };
+
+    const appointment = detail?.appointment;
+    if (!appointment) {
+        return (
+            <div className={panelClassName}>
+                <div className="p-5 bg-gray-900 text-white flex justify-between items-center">
+                    <h3 className="text-base font-black">編輯面板</h3>
+                    <button type="button" onClick={onClose} className="text-gray-400 hover:text-white font-bold text-lg">✕</button>
+                </div>
+                {detail?.error ? (
+                    <div role="alert" className="m-5 p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">
+                        {detail.error}
+                        <button type="button" onClick={retryLoad} className="ml-3 underline">重試</button>
+                    </div>
+                ) : (
+                    <div role="status" className="p-5 text-xs font-bold text-gray-500">載入預約與施作紀錄中...</div>
+                )}
+                <div className="p-4 bg-gray-50 border-t border-gray-100 flex justify-end space-x-2">
+                    <button type="button" onClick={onClose} className="px-4 py-2.5 rounded-xl text-xs font-bold text-gray-400 hover:text-gray-600">取消</button>
+                    <button type="button" disabled className="px-6 py-2.5 rounded-xl text-xs font-bold bg-gray-300 text-white">確認保存變更</button>
+                </div>
+            </div>
+        );
+    }
+
+    const initialForm = {
+        status: appointment.status || 'PENDING',
+        start_time: appointment.start_time ? appointment.start_time.replace(' ', 'T').substring(0, 16) : '',
+        final_price: appointment.final_price ?? '',
+        materials_note: appointment.record?.materials_note ?? '',
+        image_url: appointment.record?.image_url ?? ''
+    };
+    const formState = { ...initialForm, ...formChanges };
+    const materialsChanged = formState.materials_note !== initialForm.materials_note;
+    const imageChanged = formState.image_url !== initialForm.image_url;
+    const recordChanged = materialsChanged || imageChanged;
+    const canSave = canManageShop || recordChanged;
 
     const handleFieldChange = (field, value) => {
-        setFormState(prev => ({ ...prev, [field]: value }));
+        setFormChanges(prev => ({ ...prev, [field]: value }));
     };
 
     const handleFormSubmit = async (e) => {
         e.preventDefault();
+        if (!canSave || isSaving || isCalcOpen) return;
         setIsSaving(true);
         setError(null);
 
-        const payload = {
+        const payload = canManageShop ? {
             status: formState.status,
             start_time: formState.start_time,
-            final_price: formState.final_price === '' ? null : Number(formState.final_price),
-            record: {
-                materials_note: formState.materials_note,
-                image_url: formState.image_url
+            final_price: formState.final_price === '' ? null : Number(formState.final_price)
+        } : {};
+        if (recordChanged) {
+            // 後端更新 record 時會替省略的欄位填入預設值，因此保留另一欄的原值。
+            const record = {};
+            if (materialsChanged || appointment.record?.materials_note) record.materials_note = formState.materials_note;
+            if (imageChanged) {
+                record.image_url = formState.image_url;
+            } else if (appointment.record?.image_url !== '' && appointment.record?.image_url !== undefined) {
+                record.image_url = appointment.record.image_url;
             }
-        };
+            payload.record = record;
+        }
 
         try {
             await adminService.updateAppointmentWithRecord(appointment.id, payload);
             onRefresh();
             onClose();
         } catch (err) {
-            setError(err.response?.data?.detail || '儲存失敗，請檢查資料格式或是否有時間碰撞。');
+            setError(getApiErrorMessage(err, '儲存失敗，請稍後再試。'));
         } finally {
             setIsSaving(false);
         }
     };
 
     const handleCalculatorConfirm = (calculatedTotal) => {
-        setFormState(prev => ({ ...prev, final_price: calculatedTotal }));
+        handleFieldChange('final_price', calculatedTotal);
     };
 
     // 動態推導系統原定價基準線
@@ -123,13 +179,7 @@ const AppointmentEditModal = ({ appointment, isOpen, onClose, onRefresh }) => {
     };
 
     return (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-[60] flex justify-center items-center p-4 animate-fade-in text-left">
-            <div className="absolute inset-0" onClick={onClose} />
-
-            <form
-                onSubmit={handleFormSubmit}
-                className="bg-white w-full max-w-2xl rounded-3xl shadow-2xl overflow-hidden relative z-10 max-h-[90vh] flex flex-col animate-fade-in-up"
-            >
+            <form onSubmit={handleFormSubmit} className={panelClassName}>
                 {/* 彈窗標頭 */}
                 <div className="p-5 bg-gray-900 text-white flex justify-between items-center">
                     <div>
@@ -163,10 +213,11 @@ const AppointmentEditModal = ({ appointment, isOpen, onClose, onRefresh }) => {
 
                             {/* 預約狀態變更 */}
                             <div>
-                                <label className="block text-[11px] font-bold text-gray-400 mb-1">預約狀態變更</label>
+                                <label className="block text-[11px] font-bold text-gray-400 mb-1">{canManageShop ? '預約狀態變更' : '預約狀態（唯讀）'}</label>
                                 <div className="relative w-full">
                                     <select
                                         value={formState.status}
+                                        disabled={!canManageShop}
                                         onChange={(e) => handleFieldChange('status', e.target.value)}
                                         className="w-full appearance-none p-3 pr-10 border border-gray-100 rounded-xl bg-gray-50 text-base sm:text-sm font-bold text-gray-700 focus:outline-none focus:border-[#8c7654] h-[48px] cursor-pointer"
                                     >
@@ -183,10 +234,11 @@ const AppointmentEditModal = ({ appointment, isOpen, onClose, onRefresh }) => {
 
                             {/* 調整預約時間輸入框 */}
                             <div>
-                                <label className="block text-[11px] font-bold text-blue-800 mb-1">⏱ 變更預約時間</label>
+                                <label className="block text-[11px] font-bold text-blue-800 mb-1">{canManageShop ? '⏱ 變更預約時間' : '⏱ 預約時間（唯讀）'}</label>
                                 <input
                                     type="datetime-local"
-                                    required
+                                    readOnly={!canManageShop}
+                                    required={canManageShop}
                                     value={formState.start_time}
                                     onChange={(e) => handleFieldChange('start_time', e.target.value)}
                                     className="w-full p-3 border border-blue-100 bg-blue-50/5 rounded-xl text-base sm:text-sm font-mono font-bold text-gray-700 focus:outline-none focus:border-blue-500 h-[48px] cursor-pointer"
@@ -196,7 +248,7 @@ const AppointmentEditModal = ({ appointment, isOpen, onClose, onRefresh }) => {
                             {/* 現場實收改價 */}
                             <div>
                                 <label className="flex justify-between items-end mb-1">
-                                    <span className="text-[11px] font-bold text-amber-800">💸 本次實際收費 (現場改價)</span>
+                                    <span className="text-[11px] font-bold text-amber-800">{canManageShop ? '💸 本次實際收費 (現場改價)' : '💸 本次實際收費（唯讀）'}</span>
                                     <button
                                         type="button"
                                         onClick={() => setIsCalcOpen(true)}
@@ -207,6 +259,7 @@ const AppointmentEditModal = ({ appointment, isOpen, onClose, onRefresh }) => {
                                 </label>
                                 <input
                                     type="number"
+                                    readOnly={!canManageShop}
                                     placeholder={`系統總原價: ${systemCalculatedTotal}`}
                                     value={formState.final_price}
                                     onChange={(e) => handleFieldChange('final_price', e.target.value)}
@@ -300,18 +353,29 @@ const AppointmentEditModal = ({ appointment, isOpen, onClose, onRefresh }) => {
                 {/* 彈窗底部 */}
                 <div className="p-4 bg-gray-50 border-t border-gray-100 flex justify-end space-x-2">
                     <button type="button" onClick={onClose} className="px-4 py-2.5 rounded-xl text-xs font-bold text-gray-400 hover:bg-gray-100">取消</button>
-                    <button type="submit" disabled={isSaving} className="px-6 py-2.5 rounded-xl text-xs font-bold bg-gray-900 text-white hover:bg-black shadow-md transition-all active:scale-95 disabled:bg-gray-300">
+                    <button type="submit" disabled={!canSave || isSaving || isCalcOpen} className="px-6 py-2.5 rounded-xl text-xs font-bold bg-gray-900 text-white hover:bg-black shadow-md transition-all active:scale-95 disabled:bg-gray-300">
                         {isSaving ? '同步至雲端中...' : '確認保存變更'}
                     </button>
                 </div>
 
-                <AppointmentCalculatorModal
-                    isOpen={isCalcOpen}
+                {isCalcOpen && <AppointmentCalculatorModal
                     onClose={() => setIsCalcOpen(false)}
                     appointmentId={appointment.id}
                     onConfirmPrice={handleCalculatorConfirm}
-                />
+                />}
             </form>
+    );
+};
+
+const AppointmentEditModal = ({ appointment, isOpen, onClose, onRefresh }) => {
+    const { user } = useAuth();
+    const { canAccessBackOffice, canManageShop } = getAdminPermissions(user);
+    if (!canAccessBackOffice || !isOpen || !appointment) return null;
+
+    return (
+        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-[60] flex justify-center items-center p-4 animate-fade-in text-left">
+            <div className="absolute inset-0" onClick={onClose} />
+            <AppointmentEditor key={appointment.id} appointmentId={appointment.id} canManageShop={canManageShop} onClose={onClose} onRefresh={onRefresh} />
         </div>
     );
 };

@@ -1,31 +1,11 @@
 // src/components/modals/SingleDayShiftModal.jsx
-import React, { useState, useEffect } from 'react';
-import { useProviderShifts } from '../../hooks/useProviderShifts';
+import { useState } from 'react';
 
-const SingleDayShiftModal = ({ isOpen, onClose, providerId, dateStr, initialShiftData, onSuccess }) => {
-    const { updateSingleShift, saving } = useProviderShifts();
-
-    const [isOff, setIsOff] = useState(false);
-    const [startTime, setStartTime] = useState('11:30');
-    const [endTime, setEndTime] = useState('20:00');
-    const [breakTimes, setBreakTimes] = useState([]); // [{start: '14:00', end: '15:00'}]
-
-    // 當 Modal 打開或日期變動時，載入該天的現有資料
-    useEffect(() => {
-        if (initialShiftData) {
-            setIsOff(initialShiftData.is_off || false);
-            setStartTime(initialShiftData.start_time ? initialShiftData.start_time.slice(0, 5) : '11:30');
-            setEndTime(initialShiftData.end_time ? initialShiftData.end_time.slice(0, 5) : '20:00');
-            setBreakTimes(initialShiftData.break_times || []);
-        } else {
-            setIsOff(false);
-            setStartTime('11:30');
-            setEndTime('20:00');
-            setBreakTimes([]);
-        }
-    }, [initialShiftData, isOpen]);
-
-    if (!isOpen) return null;
+const SingleDayShiftModal = ({ onClose, providerId, dateStr, initialShiftData, onSave, saving, onSuccess }) => {
+    const [isOff, setIsOff] = useState(initialShiftData?.is_off ?? false);
+    const [startTime, setStartTime] = useState(initialShiftData?.start_time?.slice(0, 5) || '11:30');
+    const [endTime, setEndTime] = useState(initialShiftData?.end_time?.slice(0, 5) || '20:00');
+    const [breakTimes, setBreakTimes] = useState(initialShiftData?.break_times ?? []);
 
     // 新增一個休息時段欄位
     const handleAddBreakTime = () => {
@@ -39,14 +19,13 @@ const SingleDayShiftModal = ({ isOpen, onClose, providerId, dateStr, initialShif
 
     // 修改特定休息時段的時間
     const handleBreakTimeChange = (index, field, value) => {
-        const updated = [...breakTimes];
-        updated[index][field] = value;
-        setBreakTimes(updated);
+        setBreakTimes(previous => previous.map((range, i) => i === index ? { ...range, [field]: value } : range));
     };
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        const success = await updateSingleShift(providerId, dateStr, {
+        if (saving) return;
+        const success = await onSave(providerId, dateStr, {
             is_off: isOff,
             start_time: isOff ? null : startTime,
             end_time: isOff ? null : endTime,
@@ -67,7 +46,7 @@ const SingleDayShiftModal = ({ isOpen, onClose, providerId, dateStr, initialShif
                         <h3 className="text-lg font-black text-gray-900">✏️ 調整單日班表</h3>
                         <p className="text-xs text-gray-400 mt-0.5">日期：<span className="font-bold text-gray-700">{dateStr}</span></p>
                     </div>
-                    <button onClick={onClose} className="text-gray-400 hover:text-gray-600 font-bold text-lg">✕</button>
+                    <button type="button" onClick={onClose} disabled={saving} className="text-gray-400 hover:text-gray-600 font-bold text-lg">✕</button>
                 </div>
 
                 <form onSubmit={handleSubmit} className="space-y-4">
@@ -175,6 +154,7 @@ const SingleDayShiftModal = ({ isOpen, onClose, providerId, dateStr, initialShif
                         <button 
                             type="button" 
                             onClick={onClose}
+                            disabled={saving}
                             className="flex-1 py-2.5 bg-gray-100 text-gray-600 text-xs font-bold rounded-xl hover:bg-gray-200 transition-colors"
                         >
                             取消
