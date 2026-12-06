@@ -2,9 +2,10 @@
 import { useState, useEffect, useMemo } from 'react';
 import { adminService } from '../services/admin'; 
 import { useAuth } from './useAuth';
+import { getDashboardDateRange } from '../utils/adminDashboard';
 import { getAdminPermissions } from '../utils/adminPermissions';
 import { getApiErrorMessage } from '../utils/error';
-import { addCalendarDays, addCalendarMonths, formatDateKey, getCalendarWeek, getTaipeiDate } from '../utils/taipeiDate';
+import { addCalendarDays, addCalendarMonths, getCalendarWeek, getTaipeiDate } from '../utils/taipeiDate';
 
 const emptyAppointments = [];
 
@@ -62,8 +63,7 @@ export const useAdminDashboard = () => {
   }, [canManageShop, shopId]);
 
   // 刷新核心數據（自動切換 月/週 請求區間）
-  const startDate = formatDateKey(viewMode === 'month' ? addCalendarMonths(currentDate, 0) : weekDays[0]);
-  const endDate = formatDateKey(viewMode === 'month' ? addCalendarDays(addCalendarMonths(currentDate, 1), -1) : weekDays[6]);
+  const { startDate, endDate } = getDashboardDateRange(viewMode, currentDate, weekDays);
   const query = useMemo(() => ({
     startDate, endDate, shopId, providerId: selectedProviderId, refreshCount
   }), [startDate, endDate, shopId, selectedProviderId, refreshCount]);
@@ -74,10 +74,7 @@ export const useAdminDashboard = () => {
     const fetchDashboardData = async () => {
       const { startDate, endDate, providerId } = query;
       try {
-        const [appointments, stats] = await Promise.all([
-          adminService.getCalendarAppointments(startDate, endDate, providerId),
-          adminService.getDashboardStats(providerId)
-        ]);
+        const [appointments, stats] = await adminService.getDashboardData(startDate, endDate, providerId);
         if (active) setResult({ query, appointments, stats });
       } catch (error) {
         if (active) setResult({ query, error: getApiErrorMessage(error, '無法載入後台數據，請稍後再試。') });
@@ -103,6 +100,8 @@ export const useAdminDashboard = () => {
 
   return {
     stats: currentResult?.stats,
+    startDate,
+    endDate,
     appointments,
     loading: canAccessBackOffice && currentResult === null,
     error: currentResult?.error || providerError,

@@ -2,6 +2,7 @@
 import { useMemo, useState } from 'react';
 import { useAdminDashboard } from '../hooks/useAdminDashboard';
 import { useAuth } from '../hooks/useAuth';
+import { getDashboardPeriodMetrics } from '../utils/adminDashboard';
 import { getAdminPermissions } from '../utils/adminPermissions';
 import { addCalendarMonths, formatDateKey, getTaipeiDate } from '../utils/taipeiDate';
 import AppointmentEditModal from './AppointmentEditModal';
@@ -9,11 +10,25 @@ import CalendarAppointmentDetails from './calendar/CalendarAppointmentDetails';
 import CalendarMonthView from './calendar/CalendarMonthView';
 import CalendarWeekView from './calendar/CalendarWeekView';
 
+const RevenueBreakdown = ({ title, entries }) => (
+  <div className="col-span-2 sm:col-span-3 bg-white border border-gray-100 p-4 md:px-6 rounded-2xl shadow-sm">
+    <h3 className="text-xs font-bold text-gray-500 mb-2">{title}</h3>
+    <dl className="space-y-1.5 text-sm">
+      {entries.map(({ label, amount }) => (
+        <div key={label} className="flex items-baseline justify-between gap-3">
+          <dt className="text-gray-600">{label}</dt>
+          <dd className="font-bold text-gray-900 tabular-nums">{amount}</dd>
+        </div>
+      ))}
+    </dl>
+  </div>
+);
+
 const AdminCalendarView = () => {
   const { user } = useAuth();
   const { canManageShop } = getAdminPermissions(user);
   const {
-    stats, appointments, loading, error,
+    stats, startDate, endDate, appointments, loading, error,
     viewMode, setViewMode, currentDate,
     weekDays, monthDays,
     selectedAppointment, setSelectedAppointment,
@@ -23,6 +38,7 @@ const AdminCalendarView = () => {
     selectedProviderId,
     setSelectedProviderId
   } = useAdminDashboard();
+  const { totalRevenue, paymentBreakdown, serviceBreakdown, counts } = getDashboardPeriodMetrics(stats);
 
   // 週視圖手機頁籤索引
   const [mobileWeekSelection, setMobileWeekSelection] = useState(null);
@@ -131,27 +147,25 @@ const AdminCalendarView = () => {
       {error && <p role="alert" className="mb-4 p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{error}</p>}
 
       {/* ================= 2. 營收指標列 ================= */}
-      {stats && (
-        <section className="grid grid-cols-1 sm:grid-cols-3 gap-3 md:gap-5 mb-6">
-          <div className="bg-[#f4f1eb] border border-[#e8e3d9] p-4 md:p-6 rounded-2xl">
-            <p className="text-[10px] md:text-xs font-bold text-gray-400 tracking-wider uppercase">今日營收 / 本月營業額</p>
-            <div className="flex items-baseline space-x-2 mt-1 md:mt-2">
-              <span className="text-xl md:text-2xl font-black text-[#8c7654]">NT$ {stats.revenue.today}</span>
-              <span className="text-[10px] md:text-xs text-gray-400">/ 月 NT$ {stats.revenue.month}</span>
-            </div>
-          </div>
-          <div className="bg-white border border-gray-100 p-4 md:p-6 rounded-2xl shadow-sm flex sm:flex-col justify-between sm:justify-start items-center sm:items-start">
-            <p className="text-[10px] md:text-xs font-bold text-gray-400 tracking-wider uppercase">今日總預約</p>
-            <p className="text-xl md:text-2xl font-black text-gray-900 mt-0 sm:mt-2">{stats.today_counts.total} 筆</p>
-          </div>
-          <div className="bg-white border border-gray-100 p-4 md:p-6 rounded-2xl shadow-sm flex sm:flex-col justify-between sm:justify-start items-center sm:items-start">
-            <p className="text-[10px] md:text-xs font-bold text-gray-400 tracking-wider uppercase">待確認 / 已確認</p>
-            <p className="text-xl md:text-2xl font-black text-amber-600 mt-0 sm:mt-2">
-              {stats.today_counts.pending} <span className="text-gray-300 font-light text-lg">/</span> <span className="text-emerald-600">{stats.today_counts.confirmed}</span>
-            </p>
-          </div>
-        </section>
-      )}
+      <section aria-label="區間營運統計" aria-busy={loading} className="grid grid-cols-2 sm:grid-cols-6 gap-3 md:gap-5 mb-6">
+        <div className="col-span-2 bg-[#f4f1eb] border border-[#e8e3d9] p-4 md:p-6 rounded-2xl">
+          <h3 className="text-xs font-bold text-gray-500">總營收</h3>
+          <p className="mt-1 text-xl md:text-2xl font-black text-[#8c7654] tabular-nums">{totalRevenue}</p>
+          <p className="mt-1 text-xs text-gray-500 tabular-nums">{startDate} ～ {endDate}</p>
+        </div>
+        <div className="sm:col-span-2 bg-white border border-gray-100 p-4 md:p-6 rounded-2xl shadow-sm">
+          <h3 className="text-xs font-bold text-gray-500">區間總預約</h3>
+          <p className="mt-1 text-xl md:text-2xl font-black text-gray-900 tabular-nums">{counts.total} 筆</p>
+        </div>
+        <div className="sm:col-span-2 bg-white border border-gray-100 p-4 md:p-6 rounded-2xl shadow-sm">
+          <h3 className="text-xs font-bold text-gray-500">待確認 / 已確認</h3>
+          <p className="mt-1 text-xl md:text-2xl font-black text-amber-600 tabular-nums">
+            {counts.pending} <span className="text-gray-300 font-light text-lg">/</span> <span className="text-emerald-600">{counts.confirmed}</span>
+          </p>
+        </div>
+        <RevenueBreakdown title="依收款方式" entries={paymentBreakdown} />
+        <RevenueBreakdown title="依服務分類" entries={serviceBreakdown} />
+      </section>
 
       {/* ================= 3. 主工作區 ================= */}
       <div className="flex flex-col lg:flex-row gap-6 items-start">
