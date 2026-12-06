@@ -1,6 +1,6 @@
 // src/hooks/useAuth.js
 import { useContext } from 'react';
-import { AuthContext } from '../context/AuthContext';
+import { AuthContext } from '../context/authState';
 
 /**
  * 自訂 Hook：全域快速存取身分驗證狀態

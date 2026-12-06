@@ -1,101 +1,98 @@
 import axios from 'axios';
+import { clearSession, getAccessToken, getRefreshToken, getSession, updateSessionTokens } from './session';
 
-const apiBaseUrl = import.meta.env.VITE_API_URL;
-
-// ==========================================
-// 1. 單例模式 (Singleton) 實例化
-// ==========================================
 const http = axios.create({
-    baseURL: apiBaseUrl,
+    baseURL: import.meta.env.VITE_API_URL,
     timeout: 10000,
     headers: {
         'Content-Type': 'application/json',
     }
 });
 
-// ==========================================
-// 2. 刷新 Token 的併發防護狀態機
-// ==========================================
-let isRefreshing = false; 
-let failedQueue = []; 
+const getRequestKind = ({ method, url }) => {
+    const pathname = new URL(url, 'http://localhost').pathname;
+    const endpoint = pathname.replace(/^\/(?:api\/)?/, '').replace(/\/$/, '');
 
-const processQueue = (error, token = null) => {
-    failedQueue.forEach(prom => {
-        if (error) {
-            prom.reject(error);
-        } else {
-            prom.resolve(token);
-        }
-    });
-    failedQueue = [];
+    if (method === 'post' && (endpoint === 'auth/login' || endpoint === 'auth/refresh')) return 'auth';
+    if (method === 'post' && endpoint === 'appointments') return 'public';
+    if (method === 'get' && /^providers(?:\/\d+(?:\/(?:services|month_availability|available_slots))?)?$/.test(endpoint)) {
+        return 'public';
+    }
+    return 'protected';
 };
 
-// ==========================================
-// 3. Request 攔截器：自動夾帶 Token
-// ==========================================
-http.interceptors.request.use(
-    (config) => {
-        const token = localStorage.getItem('access_token');
-        if (token) {
-            config.headers.Authorization = `Bearer ${token}`;
-        }
+let refreshInFlight = null;
+
+const assertCurrentSession = (generation) => {
+    if (generation !== getSession().generation) {
+        throw new axios.CanceledError('登入工作階段已變更。');
+    }
+};
+
+const refreshAccessToken = (generation) => {
+    if (refreshInFlight?.generation === generation) return refreshInFlight.promise;
+
+    const refreshToken = getRefreshToken();
+    if (!refreshToken) {
+        clearSession();
+        throw new Error('登入工作階段已過期，請重新登入。');
+    }
+
+    const promise = http.post('auth/refresh/', { refresh: refreshToken })
+        .then(data => {
+            assertCurrentSession(generation);
+            if (typeof data?.access !== 'string' || !data.access) {
+                throw new Error('刷新回應缺少 Access Token。');
+            }
+            updateSessionTokens(data);
+        })
+        .catch(error => {
+            const status = error.response?.status;
+            if (generation === getSession().generation && (status === 401 || status === 403)) {
+                clearSession();
+            }
+            throw error;
+        })
+        .finally(() => {
+            if (refreshInFlight?.promise === promise) refreshInFlight = null;
+        });
+    refreshInFlight = { generation, promise };
+    return promise;
+};
+
+http.interceptors.request.use(config => {
+    config.headers.delete('Authorization');
+    if (getRequestKind(config) !== 'protected') {
+        delete config.sessionGeneration;
         return config;
-    },
-    (error) => Promise.reject(error)
-);
+    }
 
-// ==========================================
-// 4. Response 攔截器：全局錯誤與 401 處理
-// ==========================================
+    const { generation } = getSession();
+    if (config.sessionGeneration !== undefined) assertCurrentSession(config.sessionGeneration);
+    config.sessionGeneration = generation;
+
+    const token = getAccessToken();
+    if (token) config.headers.set('Authorization', 'Bearer ' + token);
+    return config;
+}, error => { throw error; }, { synchronous: true });
+
 http.interceptors.response.use(
-    (response) => {
-        return response.data;
-    },
-    async (error) => {
-        const originalRequest = error.config;
+    response => response.data,
+    async error => {
+        const request = error.config;
+        if (error.response?.status !== 401 || request?.sessionGeneration === undefined || request._retry) throw error;
 
-        if (error.response?.status === 401 && !originalRequest._retry) {
-            originalRequest._retry = true;
+        const { sessionGeneration } = request;
+        assertCurrentSession(sessionGeneration);
+        const latestToken = getAccessToken();
 
-            if (isRefreshing) {
-                return new Promise(function(resolve, reject) {
-                    failedQueue.push({ resolve, reject });
-                })
-                .then(token => {
-                    originalRequest.headers['Authorization'] = 'Bearer ' + token;
-                    return http(originalRequest);
-                })
-                .catch(err => Promise.reject(err));
-            }
-
-            isRefreshing = true;
-
-            try {
-                const refreshToken = localStorage.getItem('refresh_token');
-                
-                const { data } = await axios.post(`${apiBaseUrl}auth/refresh/`, {
-                    refresh: refreshToken
-                });
-
-                localStorage.setItem('access_token', data.access);
-                
-                processQueue(null, data.access);
-                
-                originalRequest.headers['Authorization'] = 'Bearer ' + data.access;
-                return http(originalRequest);
-
-            } catch (refreshError) {
-                processQueue(refreshError, null);
-                localStorage.removeItem('access_token');
-                localStorage.removeItem('refresh_token');
-                // 未來可加入：window.location.href = '/login';
-                return Promise.reject(refreshError);
-            } finally {
-                isRefreshing = false;
-            }
+        // 若別的請求已刷新，就直接用最新的 Access Token 重試。
+        if (!latestToken || request.headers.get('Authorization') === 'Bearer ' + latestToken) {
+            await refreshAccessToken(sessionGeneration);
         }
 
-        return Promise.reject(error);
+        assertCurrentSession(sessionGeneration);
+        return http({ ...request, _retry: true });
     }
 );
 
