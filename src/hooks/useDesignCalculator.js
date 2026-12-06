@@ -13,13 +13,15 @@ const getQuoteSnapshot = async (appointmentId) => {
     }
 };
 
+const toCents = (amount) => Math.round(Number(amount) * 100);
+
 export const useDesignCalculator = (appointmentId) => {
     const [loadResult, setLoadResult] = useState(null);
     const [loadAttempt, setLoadAttempt] = useState(0);
     const [saveError, setSaveError] = useState(null);
     const [isSaving, setIsSaving] = useState(false);
     const saveLock = useRef(false);
-    const [itemsEdited, setItemsEdited] = useState(false);
+    const [historicalItems, setHistoricalItems] = useState([]);
     const currentLoad = loadResult?.appointmentId === appointmentId && loadResult?.attempt === loadAttempt ? loadResult : null;
     const loading = currentLoad === null;
     const error = currentLoad?.error;
@@ -56,41 +58,15 @@ export const useDesignCalculator = (appointmentId) => {
                 if (!active) return;
                 if (!Array.isArray(currentMenu)) throw new Error('價目表格式錯誤。');
 
-                let baseId = snapshot ? null : currentMenu.find(item => item.category === 'BASE')?.id ?? null;
-                let removalId = null;
-                const newAddonCounts = {};
-                const newStyleCounts = {};
-                const newCustomStyles = [];
-
-                snapshot?.items.forEach(item => {
-                    if (item.category === 'STYLE' && item.is_custom) {
-                        newCustomStyles.push({
-                            id: `custom_${item.id}`,
-                            name: item.item_name,
-                            price: Number(item.unit_price),
-                            count: item.quantity,
-                            is_custom: true
-                        });
-                        return;
-                    }
-
-                    const menuItem = currentMenu.find(m => m.name === item.item_name && m.category === item.category);
-                    if (!menuItem) return;
-                    if (item.category === 'BASE') baseId = menuItem.id;
-                    if (item.category === 'REMOVAL') removalId = menuItem.id;
-                    if (item.category === 'ADDON') newAddonCounts[menuItem.id] = item.quantity;
-                    if (item.category === 'STYLE') newStyleCounts[menuItem.id] = item.quantity;
-                });
-
                 setMenuItems(currentMenu);
-                setSelectedBaseId(baseId);
-                setSelectedRemovalId(removalId);
-                setAddonCounts(newAddonCounts);
-                setStyleCounts(newStyleCounts);
-                setCustomStyles(newCustomStyles);
+                setHistoricalItems(snapshot?.items ?? []);
+                setSelectedBaseId(snapshot ? null : currentMenu.find(item => item.category === 'BASE')?.id ?? null);
+                setSelectedRemovalId(null);
+                setAddonCounts({});
+                setStyleCounts({});
+                setCustomStyles([]);
                 setDeposit(Number(snapshot?.deposit) || 0);
                 setDiscount(Number(snapshot?.discount) || 0);
-                setItemsEdited(false);
                 setLoadResult({ appointmentId, attempt: loadAttempt, snapshot });
             } catch {
                 if (active) {
@@ -110,19 +86,17 @@ export const useDesignCalculator = (appointmentId) => {
     // ==========================================
     // 3. UI 互動操作函式 (Actions)
     // ==========================================
-    const handleSelectBase = (id) => {
-        if (id === selectedBaseId) return;
-        setItemsEdited(true);
-        setSelectedBaseId(id);
-    };
-    const handleToggleRemoval = (id) => {
-        setItemsEdited(true);
-        setSelectedRemovalId(prev => prev === id ? null : id);
+    const handleSelectBase = (id) => setSelectedBaseId(id);
+    const handleToggleRemoval = (id) => setSelectedRemovalId(prev => prev === id ? null : id);
+
+    const handleChangeHistoricalQuantity = (index, delta) => {
+        setHistoricalItems(previous => previous.map((item, i) => {
+            if (i !== index || (delta < 0 && !item.quantity)) return item;
+            return { ...item, quantity: Math.max(0, Number(item.quantity) + delta) || null };
+        }));
     };
     
     const handleChangeAddon = (id, delta) => {
-        if (delta < 0 && !addonCounts[id]) return;
-        setItemsEdited(true);
         setAddonCounts(prev => ({
             ...prev,
             [id]: Math.max(0, (prev[id] || 0) + delta)
@@ -130,7 +104,6 @@ export const useDesignCalculator = (appointmentId) => {
     };
 
     const handleCycleStyle = (id) => {
-        setItemsEdited(true);
         // 依照設計：點擊 +1，大於10歸零
         setStyleCounts(prev => ({
             ...prev,
@@ -139,7 +112,6 @@ export const useDesignCalculator = (appointmentId) => {
     };
 
     const handleAddCustomStyle = (name, price, count) => {
-        if (count > 0) setItemsEdited(true);
         setCustomStyles(prev => [...prev, {
             id: `custom_${Date.now()}`,
             name, price, count, is_custom: true
@@ -147,44 +119,34 @@ export const useDesignCalculator = (appointmentId) => {
     };
 
     const handleReset = () => {
-        setItemsEdited(true);
+        setHistoricalItems(snapshot?.items ?? []);
         setAddonCounts({});
         setStyleCounts({});
         setCustomStyles([]);
         setSelectedRemovalId(null);
-        setDeposit(0);
-        setDiscount(0);
+        setDeposit(Number(snapshot?.deposit) || 0);
+        setDiscount(Number(snapshot?.discount) || 0);
         const firstBase = menuItems.find(m => m.category === 'BASE');
-        if (firstBase) setSelectedBaseId(firstBase.id);
+        setSelectedBaseId(snapshot ? null : firstBase?.id ?? null);
     };
 
     // ==========================================
     // 4. 即時金額結算與明細打包 (Calculations)
     // ==========================================
     const checkoutData = useMemo(() => {
-        if (snapshot && !itemsEdited) {
-            const subtotal = Number(snapshot.subtotal);
-            const amountsChanged = deposit !== Number(snapshot.deposit) || discount !== Number(snapshot.discount);
-            const total = amountsChanged ? Math.max(0, subtotal - deposit - discount) : Number(snapshot.total_amount);
-            return { subtotal, total, activeItems: snapshot.items };
-        }
-
-        let subtotal = 0;
-        const activeItems = [];
+        const additions = [];
 
         // 整理底價
         const baseItem = menuItems.find(m => m.id === selectedBaseId);
         if (baseItem) {
-            subtotal += Number(baseItem.price);
-            activeItems.push({ category: 'BASE', item_name: baseItem.name, unit_price: baseItem.price, quantity: 1, is_custom: false });
+            additions.push({ category: 'BASE', item_name: baseItem.name, unit_price: baseItem.price, quantity: 1, is_custom: false });
         }
 
         // 整理加價
         menuItems.filter(m => m.category === 'ADDON').forEach(item => {
             const count = addonCounts[item.id] || 0;
             if (count > 0) {
-                subtotal += Number(item.price) * count;
-                activeItems.push({ category: 'ADDON', item_name: item.name, unit_price: item.price, quantity: count, is_custom: false });
+                additions.push({ category: 'ADDON', item_name: item.name, unit_price: item.price, quantity: count, is_custom: false });
             }
         });
 
@@ -192,30 +154,41 @@ export const useDesignCalculator = (appointmentId) => {
         menuItems.filter(m => m.category === 'STYLE').forEach(item => {
             const count = styleCounts[item.id] || 0;
             if (count > 0) {
-                subtotal += Number(item.price) * count;
-                activeItems.push({ category: 'STYLE', item_name: item.name, unit_price: item.price, quantity: count, is_custom: false });
+                additions.push({ category: 'STYLE', item_name: item.name, unit_price: item.price, quantity: count, is_custom: false });
             }
         });
 
         // 整理臨時自訂造型
         customStyles.forEach(item => {
             if (item.count > 0) {
-                subtotal += Number(item.price) * item.count;
-                activeItems.push({ category: 'STYLE', item_name: item.name, unit_price: item.price, quantity: item.count, is_custom: true });
+                additions.push({ category: 'STYLE', item_name: item.name, unit_price: item.price, quantity: item.count, is_custom: true });
             }
         });
 
         // 整理卸甲
         const removalItem = menuItems.find(m => m.id === selectedRemovalId);
         if (removalItem) {
-            subtotal += Number(removalItem.price);
-            activeItems.push({ category: 'REMOVAL', item_name: removalItem.name, unit_price: removalItem.price, quantity: 1, is_custom: false });
+            additions.push({ category: 'REMOVAL', item_name: removalItem.name, unit_price: removalItem.price, quantity: 1, is_custom: false });
         }
 
-        const total = Math.max(0, subtotal - deposit - discount);
+        const itemsChanged = !snapshot || additions.length > 0
+            || historicalItems.some((item, index) => item.quantity !== snapshot.items[index].quantity);
+        const activeItems = [
+            ...historicalItems.filter(item => item.quantity !== null).map(({ category, item_name, unit_price, quantity, is_custom }) => ({
+                category, item_name, unit_price, quantity, is_custom
+            })),
+            ...additions
+        ];
+        const subtotalCents = itemsChanged
+            ? activeItems.reduce((sum, item) => sum + toCents(item.unit_price) * item.quantity, 0)
+            : toCents(snapshot.subtotal);
+        const amountsChanged = !snapshot || deposit !== Number(snapshot.deposit) || discount !== Number(snapshot.discount);
+        const total = itemsChanged || amountsChanged
+            ? Math.max(0, subtotalCents - toCents(deposit) - toCents(discount)) / 100
+            : Number(snapshot.total_amount);
 
-        return { subtotal, total, activeItems };
-    }, [snapshot, itemsEdited, menuItems, selectedBaseId, selectedRemovalId, addonCounts, styleCounts, customStyles, deposit, discount]);
+        return { subtotal: subtotalCents / 100, total, activeItems, itemsChanged };
+    }, [snapshot, historicalItems, menuItems, selectedBaseId, selectedRemovalId, addonCounts, styleCounts, customStyles, deposit, discount]);
 
     // ==========================================
     // 5. 儲存快照至後端 (Save API)
@@ -232,7 +205,7 @@ export const useDesignCalculator = (appointmentId) => {
                 subtotal: checkoutData.subtotal,
                 total_amount: checkoutData.total
             };
-            if (!snapshot || itemsEdited) payload.items = checkoutData.activeItems;
+            if (checkoutData.itemsChanged) payload.items = checkoutData.activeItems;
             if (formattedReceipt) payload.formatted_receipt = formattedReceipt;
             
             await quoteService.saveQuote(appointmentId, payload);
@@ -250,6 +223,7 @@ export const useDesignCalculator = (appointmentId) => {
         // State & Data
         loading, error, saveError, isSaving,
         menuItems,
+        historicalItems,
         deposit, setDeposit,
         discount, setDiscount,
         
@@ -267,6 +241,7 @@ export const useDesignCalculator = (appointmentId) => {
         actions: {
             selectBase: handleSelectBase,
             toggleRemoval: handleToggleRemoval,
+            changeHistoricalQuantity: handleChangeHistoricalQuantity,
             changeAddon: handleChangeAddon,
             cycleStyle: handleCycleStyle,
             addCustomStyle: handleAddCustomStyle,

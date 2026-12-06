@@ -1,9 +1,10 @@
 // src/hooks/useAdminDashboard.js
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { adminService } from '../services/admin'; 
 import { useAuth } from './useAuth';
 import { getAdminPermissions } from '../utils/adminPermissions';
 import { getApiErrorMessage } from '../utils/error';
+import { addCalendarDays, addCalendarMonths, formatDateKey, getCalendarWeek, getTaipeiDate } from '../utils/taipeiDate';
 
 const emptyAppointments = [];
 
@@ -22,54 +23,10 @@ export const useAdminDashboard = () => {
   const [managerProviderId, setSelectedProviderId] = useState('all');
   const selectedProviderId = canManageShop ? managerProviderId : String(staffProviderId ?? '');
 
-  const [currentDate, setCurrentDate] = useState(new Date());
+  const [currentDate, setCurrentDate] = useState(getTaipeiDate);
   const [selection, setSelection] = useState(null);
 
-  const safeFormatDate = useCallback((d) => {
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }, []);
-
-  // 根據目前 viewMode 動態計算 API 起訖日期
-  const getDateRange = useCallback((date, mode) => {
-    if (mode === 'month') {
-      const year = date.getFullYear();
-      const month = date.getMonth();
-      const firstDay = new Date(year, month, 1);
-      const lastDay = new Date(year, month + 1, 0); // 取當月最後一天
-      return { 
-        startDate: safeFormatDate(firstDay), 
-        endDate: safeFormatDate(lastDay) 
-      };
-    } else {
-      // 週視圖：以週一為起始點
-      const current = new Date(date);
-      const day = current.getDay();
-      const distanceToMonday = day === 0 ? -6 : 1 - day;
-      const monday = new Date(current.setDate(current.getDate() + distanceToMonday));
-      const sunday = new Date(monday);
-      sunday.setDate(monday.getDate() + 6);
-      return { 
-        startDate: safeFormatDate(monday), 
-        endDate: safeFormatDate(sunday) 
-      };
-    }
-  }, [safeFormatDate]);
-
-  // 週視圖 7 天陣列
-  const weekDays = useMemo(() => {
-    const current = new Date(currentDate);
-    const day = current.getDay();
-    const distanceToMonday = day === 0 ? -6 : 1 - day;
-    const monday = new Date(current.setDate(current.getDate() + distanceToMonday));
-    return Array.from({ length: 7 }).map((_, i) => {
-      const d = new Date(monday);
-      d.setDate(monday.getDate() + i);
-      return d;
-    });
-  }, [currentDate]);
+  const weekDays = useMemo(() => getCalendarWeek(currentDate), [currentDate]);
 
   // 💡 3. 月視圖日曆網格矩陣（含星期一開頭的留白 padding）
   const monthDays = useMemo(() => {
@@ -105,9 +62,11 @@ export const useAdminDashboard = () => {
   }, [canManageShop, shopId]);
 
   // 刷新核心數據（自動切換 月/週 請求區間）
+  const startDate = formatDateKey(viewMode === 'month' ? addCalendarMonths(currentDate, 0) : weekDays[0]);
+  const endDate = formatDateKey(viewMode === 'month' ? addCalendarDays(addCalendarMonths(currentDate, 1), -1) : weekDays[6]);
   const query = useMemo(() => ({
-    ...getDateRange(currentDate, viewMode), shopId, providerId: selectedProviderId, refreshCount
-  }), [currentDate, viewMode, getDateRange, shopId, selectedProviderId, refreshCount]);
+    startDate, endDate, shopId, providerId: selectedProviderId, refreshCount
+  }), [startDate, endDate, shopId, selectedProviderId, refreshCount]);
 
   useEffect(() => {
     if (!canAccessBackOffice) return;
@@ -137,15 +96,7 @@ export const useAdminDashboard = () => {
 
   // 4. 智慧切換日期：依據當前模式切換月或週
   const navigateDate = (direction) => {
-    setCurrentDate(prev => {
-      const next = new Date(prev);
-      if (viewMode === 'month') {
-        next.setMonth(prev.getMonth() + direction);
-      } else {
-        next.setDate(prev.getDate() + direction * 7);
-      }
-      return next;
-    });
+    setCurrentDate(prev => viewMode === 'month' ? addCalendarMonths(prev, direction) : addCalendarDays(prev, direction * 7));
   };
 
   const navigateWeek = (direction) => navigateDate(direction);

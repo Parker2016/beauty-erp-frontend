@@ -1,16 +1,18 @@
 // src/components/calculator/DesignCalculatorUI.jsx
-import React from 'react';
+import { formatDateKey, getTaipeiDate } from '../../utils/taipeiDate';
 
 /**
  * Z_98.ST 包浩斯極簡風格計價器 (純 UI 渲染核心)
  * 負責接收 hook 傳來的狀態與操作方法，不直接打 API
  */
 const DesignCalculatorUI = ({ 
-    menuItems = [], 
+    menuItems = [],
+    historicalItems = [],
     deposit, setDeposit, 
     discount, setDiscount,
     selectedBaseId, selectedRemovalId, addonCounts, styleCounts, customStyles,
     checkoutData, actions, 
+    isSaving = false,
     isStandalone = true, // true: 獨立報價模式, false: 結帳模式
     onConfirmSave // 結帳模式下，按下「確認寫入訂單」的觸發事件
 }) => {
@@ -23,8 +25,7 @@ const DesignCalculatorUI = ({
 
     // 複製明細邏輯 (移植自你的 HTML)
     const handleCopyReceipt = () => {
-        const now = new Date();
-        const dateString = `${now.getFullYear()}/${String(now.getMonth()+1).padStart(2,'0')}/${String(now.getDate()).padStart(2,'0')}`;
+        const dateString = formatDateKey(getTaipeiDate()).replaceAll('-', '/');
         
         let detailLines = [];
         checkoutData.activeItems.forEach(item => {
@@ -69,6 +70,24 @@ const DesignCalculatorUI = ({
             </header>
 
             <div className="px-4 md:px-6 space-y-6">
+                {historicalItems.length > 0 && (
+                    <section>
+                        <div className="text-sm font-extrabold tracking-widest uppercase border-l-4 border-black pl-2 mb-3">原報價明細</div>
+                        <div className="flex flex-col gap-3">
+                            {historicalItems.map((item, index) => (
+                                <div key={item.id ?? index} className="flex justify-between items-center gap-2 border-b border-gray-200 pb-2">
+                                    <span className="text-sm font-bold">{item.item_name} (${item.unit_price})</span>
+                                    <div className="flex items-center border-2 border-black">
+                                        <button type="button" aria-label={`減少 ${item.item_name}`} disabled={!item.quantity} onClick={() => actions.changeHistoricalQuantity(index, -1)} className="w-8 h-8 font-black hover:bg-gray-200 disabled:text-gray-300">-</button>
+                                        <span className="w-10 text-center text-sm font-black border-x-2 border-black leading-8">{item.quantity ?? 0}</span>
+                                        <button type="button" aria-label={`增加 ${item.item_name}`} onClick={() => actions.changeHistoricalQuantity(index, 1)} className="w-8 h-8 font-black hover:bg-gray-200">+</button>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </section>
+                )}
+
                 {/* 1. 款式底價 Tabs */}
                 <section>
                     <div className="text-sm font-extrabold tracking-widest uppercase border-l-4 border-black pl-2 mb-3">款式底價</div>
@@ -178,7 +197,9 @@ const DesignCalculatorUI = ({
                     {isStandalone ? (
                         <button type="button" onClick={handleCopyReceipt} className="flex-1 py-3 text-sm font-black border-2 border-black bg-black text-white hover:bg-gray-800">複製報價明細</button>
                     ) : (
-                        <button type="button" onClick={() => onConfirmSave(checkoutData)} className="flex-[2] py-3 text-sm font-black border-2 border-black bg-[#8c7654] text-white hover:bg-[#7a6648] border-[#8c7654]">確認結帳寫入單據</button>
+                        <button type="button" disabled={isSaving} onClick={() => onConfirmSave(checkoutData)} className="flex-[2] py-3 text-sm font-black border-2 border-black bg-[#8c7654] text-white hover:bg-[#7a6648] border-[#8c7654] disabled:opacity-60">
+                            {isSaving ? '儲存報價中...' : '確認結帳寫入單據'}
+                        </button>
                     )}
                 </div>
             </div>

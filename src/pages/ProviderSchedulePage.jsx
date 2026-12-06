@@ -1,46 +1,38 @@
 // src/pages/ProviderSchedulePage.jsx
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useProviderShifts } from '../hooks/useProviderShifts';
 import { useAuth } from '../hooks/useAuth';
 import { adminService } from '../services/admin';
 import { getAdminPermissions } from '../utils/adminPermissions';
 import { getApiErrorMessage } from '../utils/error';
+import { addCalendarDays, formatDateKey, getCalendarWeek, getTaipeiDate } from '../utils/taipeiDate';
 import BatchShiftModal from '../components/modals/BatchShiftModal';
 import SingleDayShiftModal from '../components/modals/SingleDayShiftModal';
 
 const getWeekRange = (date) => {
-    const d = new Date(date);
-    const day = d.getDay();
-    const diff = d.getDate() - day + (day === 0 ? -6 : 1);
-    
-    const monday = new Date(d.setDate(diff));
-    const sunday = new Date(monday);
-    sunday.setDate(monday.getDate() + 6);
-
-    return {
-        start: monday.toISOString().split('T')[0],
-        end: sunday.toISOString().split('T')[0],
-        weekDates: [...Array(7)].map((_, i) => {
-            const nextDay = new Date(monday);
-            nextDay.setDate(monday.getDate() + i);
-            return nextDay.toISOString().split('T')[0];
-        })
-    };
+    const weekDates = getCalendarWeek(date).map(formatDateKey);
+    return { start: weekDates[0], end: weekDates[6], weekDates };
 };
 
 const ProviderSchedulePage = () => {
     const { user } = useAuth();
     const { canAccessBackOffice, canManageShop, shopId, staffProviderId } = getAdminPermissions(user);
-    const { shifts, loading, error, fetchShifts } = useProviderShifts();
     const [providers, setProviders] = useState([]);
     const [providerError, setProviderError] = useState(null);
     const [managerProviderId, setSelectedProviderId] = useState('all');
     const selectedProviderId = canManageShop ? managerProviderId : staffProviderId;
     
-    const [currentDate, setCurrentDate] = useState(new Date());
+    const [currentDate, setCurrentDate] = useState(getTaipeiDate);
     const weekInfo = getWeekRange(currentDate);
+    const query = useMemo(() => canAccessBackOffice ? {
+        shopId,
+        provider_id: selectedProviderId,
+        start_date: weekInfo.start,
+        end_date: weekInfo.end
+    } : null, [canAccessBackOffice, shopId, selectedProviderId, weekInfo.start, weekInfo.end]);
+    const { shifts, loading, error, saving, refreshShifts, batchGenerateMonthShifts, updateSingleShift } = useProviderShifts(query);
 
-    const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
+    const [batchTarget, setBatchTarget] = useState(null);
     const [editingDayInfo, setEditingDayInfo] = useState(null);
 
     // 1. 初始化撈取美甲師清單
@@ -59,30 +51,12 @@ const ProviderSchedulePage = () => {
         return () => { active = false; };
     }, [canManageShop, shopId]);
 
-    // 2. 當美甲師或週間改變時撈取資料（如果選 'all'，後端會撈全部）
-    const refreshData = useCallback(() => {
-        if (!canAccessBackOffice) return;
-        fetchShifts({
-            provider_id: selectedProviderId,
-            start_date: weekInfo.start,
-            end_date: weekInfo.end
-        });
-    }, [canAccessBackOffice, selectedProviderId, weekInfo.start, weekInfo.end, fetchShifts]);
-
-    useEffect(() => {
-        refreshData();
-    }, [refreshData]);
-
     const handlePrevWeek = () => {
-        const d = new Date(currentDate);
-        d.setDate(d.getDate() - 7);
-        setCurrentDate(d);
+        setCurrentDate(date => addCalendarDays(date, -7));
     };
 
     const handleNextWeek = () => {
-        const d = new Date(currentDate);
-        d.setDate(d.getDate() + 7);
-        setCurrentDate(d);
+        setCurrentDate(date => addCalendarDays(date, 7));
     };
 
     const selectedProvider = providers.find(p => p.id === Number(selectedProviderId));
@@ -115,7 +89,7 @@ const ProviderSchedulePage = () => {
                     {/* 只有在選取特定美甲師時才顯示「整月排班設定」按鈕 */}
                     {selectedProviderId !== 'all' && (
                         <button 
-                            onClick={() => setIsBatchModalOpen(true)}
+                            onClick={() => setBatchTarget({ providerId: selectedProviderId, name: selectedProvider?.name ?? '' })}
                             className="px-4 py-2 bg-black text-white text-xs font-bold rounded-xl hover:bg-gray-800 transition-colors shadow-sm"
                         >
                             ⚙️ 整月排班設定
@@ -268,7 +242,11 @@ const ProviderSchedulePage = () => {
                                 </div>
 
                                 {canManageShop && <button
-                                    onClick={() => setEditingDayInfo({ dateStr, shiftData: shiftData || { is_off: isOff } })}
+                                    onClick={() => setEditingDayInfo({
+                                        providerId: selectedProviderId,
+                                        dateStr,
+                                        shiftData: shiftData || { is_off: isOff }
+                                    })}
                                     className="w-full py-1.5 text-xs font-bold rounded-xl bg-gray-100 text-gray-700 hover:bg-black hover:text-white transition-colors mt-2"
                                 >
                                     ✏️ 編輯
@@ -281,21 +259,25 @@ const ProviderSchedulePage = () => {
 
             {/* 批次排班 Modal */}
             {canManageShop && <BatchShiftModal
-                isOpen={isBatchModalOpen}
-                onClose={() => setIsBatchModalOpen(false)}
-                selectedProviderId={selectedProviderId}
-                providerName={selectedProvider?.name || ''}
-                onSuccess={refreshData}
+                isOpen={Boolean(batchTarget)}
+                onClose={() => setBatchTarget(null)}
+                selectedProviderId={batchTarget?.providerId}
+                providerName={batchTarget?.name}
+                onSave={batchGenerateMonthShifts}
+                saving={saving}
+                onSuccess={refreshShifts}
             />}
 
             {/* 單日編輯 Modal */}
-            {canManageShop && <SingleDayShiftModal
-                isOpen={Boolean(editingDayInfo)}
+            {canManageShop && editingDayInfo && <SingleDayShiftModal
+                key={`${editingDayInfo.providerId}:${editingDayInfo.dateStr}`}
                 onClose={() => setEditingDayInfo(null)}
-                providerId={selectedProviderId}
-                dateStr={editingDayInfo?.dateStr}
-                initialShiftData={editingDayInfo?.shiftData}
-                onSuccess={refreshData}
+                providerId={editingDayInfo.providerId}
+                dateStr={editingDayInfo.dateStr}
+                initialShiftData={editingDayInfo.shiftData}
+                onSave={updateSingleShift}
+                saving={saving}
+                onSuccess={refreshShifts}
             />}
         </div>
     );

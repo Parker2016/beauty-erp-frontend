@@ -5,6 +5,9 @@ import DesignCalculatorUI from './DesignCalculatorUI';
 const AppointmentCalculatorModal = ({ onClose, appointmentId, onConfirmPrice }) => {
     // 💡 傳入 appointmentId，hook 會自動去撈這張單「過去結帳的快照紀錄」來還原畫面
     const calculator = useDesignCalculator(appointmentId);
+    const handleClose = () => {
+        if (!calculator.isSaving) onClose();
+    };
 
     // 攔截 UI 組件傳回的「確認結帳寫入單據」事件
     const handleConfirmSave = async (checkoutData) => {
@@ -23,13 +26,14 @@ const AppointmentCalculatorModal = ({ onClose, appointmentId, onConfirmPrice }) 
 
     return (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[80] flex justify-center items-start md:items-center p-4 pt-10 overflow-y-auto">
-            <div className="fixed inset-0" onClick={onClose} />
+            <div className="fixed inset-0" onClick={handleClose} />
             
             <div className="relative z-10 w-full max-w-lg animate-fade-in-up">
                 {/* 關閉按鈕 */}
                 <button 
                     type="button" // 💡 加上了 type="button" 防止觸發外層表單送出
-                    onClick={onClose} 
+                    onClick={handleClose}
+                    disabled={calculator.isSaving}
                     className="absolute -top-10 right-0 text-white font-bold text-xs bg-black/50 px-4 py-2 rounded-none hover:bg-black transition-colors border border-white/20"
                 >
                     ✕ 關閉計算機

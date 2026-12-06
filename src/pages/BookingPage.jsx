@@ -1,28 +1,31 @@
 // src/pages/BookingPage.jsx
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useRef } from 'react';
 import { useBookingFlow } from '../hooks/useBookingFlow';
 import { useLiffAuth } from '../hooks/useLiffAuth';
 import { BookingNoticeModal } from '../components/modals/BookingNoticeModal';
-
-// 模組級全域鎖：獨立於 React 生命週期與 State 重繪之外，0 毫秒同步卡死連點
-let isGlobalSubmitting = false;
+import { addCalendarMonths, formatDateKey, formatTaipeiTime, getTaipeiDate } from '../utils/taipeiDate';
 
 const BookingPage = () => {
   const { liffUser, isLiffLoading, liffError, retryLiff } = useLiffAuth();
 
   // 預約注意事項彈窗開關 (預設一進入頁面就彈出)
   const [showNoticeModal, setShowNoticeModal] = useState(true);
+  const [currentMonth, setCurrentMonth] = useState(() => addCalendarMonths(getTaipeiDate(), 0));
+  const [requestedDate, setRequestedDate] = useState(null);
+  const [selectedStartTime, setSelectedStartTime] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitLock = useRef(false);
 
-  // 從自訂 Hook 解構出全域狀態與控制大腦 (包含新增的 monthStatus, isMonthLoading, fetchMonthAvailability)
   const {
-    providers, services, isLoading, isSubmitting, error, step,
+    providers, services, isLoading, isServicesLoading, error, step,
     selectedProvider, selectedServices, selectedAddons,
-    monthStatus, isMonthLoading,
-    availableSlots, isSlotsLoading,
-    fetchMonthAvailability, fetchAvailableSlots,
+    monthStatus, isMonthLoading, monthError, selectedDate,
+    availableSlots, isSlotsLoading, slotsError,
     submitCustomerData, selectProvider, toggleService, confirmServicesAndGoToAddons,
     toggleAddon, confirmAddonsAndGoToCalendar, submitBooking, resetFlow, goBack
-  } = useBookingFlow();
+  } = useBookingFlow({ calendarMonth: currentMonth, requestedDate });
+  const selectedSlot = availableSlots.find(slot => slot.start_time === selectedStartTime);
+  const canSubmit = Boolean(selectedSlot && !isSubmitting);
 
   // 步驟 1：本地客戶表單暫存狀態
   const [localForm, setLocalForm] = useState({
@@ -48,42 +51,6 @@ const BookingPage = () => {
     }
     submitCustomerData({ ...localForm, email: customerEmail });
   };
-
-  // ==========================================
-  // 步驟 5：月曆與時間定錨狀態
-  // ==========================================
-  const today = new Date();
-  const [currentMonth, setCurrentMonth] = useState(new Date(today.getFullYear(), today.getMonth(), 1));
-  const [selectedDate, setSelectedDate] = useState(null);
-  const [selectedTime, setSelectedTime] = useState('');
-
-  // 1. 當進入 Step 5 或切換月份時，自動呼叫 API 取得整月空檔狀態
-  useEffect(() => {
-    if (step === 5 && selectedProvider && selectedServices.length > 0) {
-      const year = currentMonth.getFullYear();
-      const month = currentMonth.getMonth() + 1;
-
-      fetchMonthAvailability(selectedProvider.id, year, month).then((firstAvailableDateStr) => {
-        // 如果有找到最快可約日，且目前尚未選日期，自動將日曆聚焦並選取該天！
-        if (firstAvailableDateStr) {
-          const [y, m, d] = firstAvailableDateStr.split('-').map(Number);
-          setSelectedDate(previous => previous ?? new Date(y, m - 1, d));
-        }
-      });
-    }
-  }, [step, currentMonth, selectedProvider, selectedServices, fetchMonthAvailability]);
-
-  // 核心連動：當點選特定日期時，呼叫單日具體可用時段
-  useEffect(() => {
-    if (step === 5 && selectedDate && selectedProvider && selectedServices.length > 0) {
-      const year = selectedDate.getFullYear();
-      const month = String(selectedDate.getMonth() + 1).padStart(2, '0');
-      const day = String(selectedDate.getDate()).padStart(2, '0');
-      const formattedDate = `${year}-${month}-${day}`;
-
-      fetchAvailableSlots(selectedProvider.id, formattedDate);
-    }
-  }, [selectedDate, selectedProvider, selectedServices, step, fetchAvailableSlots]);
 
   // 業務分類篩選器
   const mainServices = useMemo(() => {
@@ -111,49 +78,27 @@ const BookingPage = () => {
     return days;
   }, [currentMonth]);
 
-  const isSameDate = (d1, d2) => d1 && d2 && d1.toDateString() === d2.toDateString();
+  const selectDate = (date) => {
+    setRequestedDate(date);
+    setSelectedStartTime('');
+  };
 
-  // 終極送出核銷
-  const handleFinalSubmit = async (e) => {
-    if (isGlobalSubmitting) return;
-    isGlobalSubmitting = true;
-
-    const btnTarget = e.currentTarget;
-    if (btnTarget) {
-      btnTarget.style.pointerEvents = 'none';
-      btnTarget.setAttribute('disabled', 'true');
-    }
-
-    if (typeof navigator !== 'undefined' && navigator.vibrate) {
-      navigator.vibrate(50);
-    }
-
+  const handleFinalSubmit = async () => {
+    if (submitLock.current || !canSubmit) return;
+    submitLock.current = true;
+    setIsSubmitting(true);
     try {
-      const year = selectedDate.getFullYear();
-      const month = String(selectedDate.getMonth() + 1).padStart(2, '0');
-      const day = String(selectedDate.getDate()).padStart(2, '0');
-      const startDateTime = `${year}-${month}-${day}T${selectedTime}:00`;
-
-      const isSuccess = await submitBooking(startDateTime, liffUser);
-
-      if (!isSuccess) {
-        isGlobalSubmitting = false;
-        if (btnTarget) {
-          btnTarget.style.pointerEvents = 'auto';
-          btnTarget.removeAttribute('disabled');
-        }
-      }
-    } catch {
-      isGlobalSubmitting = false;
-      if (btnTarget) {
-        btnTarget.style.pointerEvents = 'auto';
-        btnTarget.removeAttribute('disabled');
-      }
+      navigator.vibrate?.(50);
+      await submitBooking(selectedSlot.start_time, liffUser);
+    } finally {
+      submitLock.current = false;
+      setIsSubmitting(false);
     }
   };
 
   const handleResetFlow = () => {
-    isGlobalSubmitting = false;
+    setCurrentMonth(addCalendarMonths(getTaipeiDate(), 0));
+    selectDate(null);
     resetFlow();
   };
 
@@ -188,7 +133,7 @@ const BookingPage = () => {
       />
 
       {isSubmitting && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex flex-col items-center justify-center text-white animate-fade-in px-6 pointer-events-none select-none">
+        <div role="status" className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex flex-col items-center justify-center text-white animate-fade-in px-6 select-none">
           <div className="bg-gray-900/90 p-6 rounded-2xl flex flex-col items-center space-y-3 shadow-2xl border border-white/10 max-w-xs text-center">
             <div className="w-9 h-9 border-3 border-white/30 border-t-white rounded-full animate-spin" />
             <p className="text-sm font-black tracking-wide">正在為您鎖定預約時段...</p>
@@ -199,7 +144,7 @@ const BookingPage = () => {
 
       <header className="bg-white p-5 text-center shadow-sm sticky top-0 z-10 flex items-center border-b border-gray-50">
         {step > 1 && step < 6 && (
-          <button onClick={goBack} className="absolute left-5 text-gray-400 hover:text-gray-700 transition-colors">
+          <button onClick={goBack} disabled={isSubmitting} className="absolute left-5 text-gray-400 hover:text-gray-700 transition-colors">
             <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 stroke-[2.5]" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" /></svg>
           </button>
         )}
@@ -213,7 +158,7 @@ const BookingPage = () => {
         </div>
       )}
 
-      <main className="p-5">
+      <main className="p-5" inert={isSubmitting}>
 
         {/* 步驟 1 */}
         {step === 1 && (
@@ -269,6 +214,7 @@ const BookingPage = () => {
               <h2 className="text-lg font-black text-gray-800">請選擇擔當美甲師</h2>
               <p className="text-xs text-gray-400 mt-0.5">點擊頭像即可直接指派</p>
             </div>
+            {isServicesLoading && <p role="status" className="text-xs text-[#8c7654]">正在載入美甲師的服務項目...</p>}
             {providers.map((p) => (
               <div
                 key={p.id} onClick={() => selectProvider(p)}
@@ -385,7 +331,7 @@ const BookingPage = () => {
             <button
               type="button"
               onClick={() => {
-                setSelectedTime('');
+                selectDate(null);
                 confirmAddonsAndGoToCalendar();
               }}
               className="w-full py-3.5 bg-gray-900 text-white rounded-xl font-bold text-xs shadow-md hover:bg-black transition-all active:scale-95"
@@ -407,9 +353,8 @@ const BookingPage = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1, 1));
-                    setSelectedDate(null); // 💡 切換月份時清空已選日期
-                    setSelectedTime('');
+                    setCurrentMonth(previous => addCalendarMonths(previous, -1));
+                    selectDate(null);
                   }}
                   className="p-2 text-gray-400 hover:text-gray-700"
                 >
@@ -419,9 +364,8 @@ const BookingPage = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 1));
-                    setSelectedDate(null); // 💡 切換月份時清空已選日期
-                    setSelectedTime('');
+                    setCurrentMonth(previous => addCalendarMonths(previous, 1));
+                    selectDate(null);
                   }}
                   className="p-2 text-gray-400 hover:text-gray-700"
                 >
@@ -431,9 +375,9 @@ const BookingPage = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setCurrentMonth(new Date(today.getFullYear(), today.getMonth(), 1));
-                  setSelectedDate(today);
-                  setSelectedTime('');
+                  const today = getTaipeiDate();
+                  setCurrentMonth(addCalendarMonths(today, 0));
+                  selectDate(formatDateKey(today));
                 }}
                 className="text-[#8c7654]"
               >
@@ -447,6 +391,7 @@ const BookingPage = () => {
             </div>
 
             {/* 💡 日期格子網格 (結合 monthStatus 智慧狀態渲染) */}
+            {monthError && <p role="alert" className="mb-4 p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{monthError}</p>}
             {isMonthLoading ? (
               <div className="text-center py-16 text-[#8c7654] text-xs font-bold animate-pulse">
                 正在快速掃描美甲師整月班表與空檔...
@@ -456,13 +401,9 @@ const BookingPage = () => {
                 {calendarDays.map((dateObj, i) => {
                   if (!dateObj) return <div key={i} />;
 
-                  const year = dateObj.getFullYear();
-                  const month = String(dateObj.getMonth() + 1).padStart(2, '0');
-                  const day = String(dateObj.getDate()).padStart(2, '0');
-                  const dateStr = `${year}-${month}-${day}`;
-
-                  const status = monthStatus[dateStr] || 'AVAILABLE'; // 預設安全狀態
-                  const active = isSameDate(dateObj, selectedDate);
+                  const dateStr = formatDateKey(dateObj);
+                  const status = monthStatus[dateStr];
+                  const active = dateStr === selectedDate;
 
                   // 判斷是否可點擊 (只有 AVAILABLE 才可以點擊)
                   const isAvailable = status === 'AVAILABLE';
@@ -473,10 +414,9 @@ const BookingPage = () => {
                         type="button"
                         onClick={() => {
                           if (!isAvailable || active) return;
-                          setSelectedDate(dateObj);
-                          setSelectedTime('');
+                          selectDate(dateStr);
                         }}
-                        disabled={!isAvailable}
+                        disabled={!isAvailable || isSubmitting}
                         className={`w-9 h-9 rounded-xl font-bold transition-all text-xs flex flex-col items-center justify-center relative
                           ${active
                             ? 'bg-gray-900 text-white shadow-md'
@@ -489,7 +429,7 @@ const BookingPage = () => {
                         {isAvailable && !active && (
                           <span className="w-1 h-1 rounded-full bg-emerald-500 mt-0.5" />
                         )}
-                        {!isAvailable && status !== 'PAST' && (
+                        {(status === 'FULL' || status === 'OFF') && (
                           <span className="text-[8px] scale-75 text-gray-400 absolute bottom-0.5">
                             {status === 'FULL' ? '滿' : '休'}
                           </span>
@@ -505,24 +445,27 @@ const BookingPage = () => {
             {selectedDate && (
               <div className="mt-4 border-t border-gray-50 pt-4">
                 <p className="text-gray-400 text-xs mb-3 font-medium">
-                  📅 {selectedDate.getMonth() + 1}月{selectedDate.getDate()}日 可指派時間空檔
+                  📅 {Number(selectedDate.slice(5, 7))}月{Number(selectedDate.slice(8))}日 可指派時間空檔
                 </p>
 
                 {isSlotsLoading ? (
                   <div className="text-center py-6 text-[#8c7654] font-bold animate-pulse text-xs">
                     正在即時同步多主服務與加購總工時之防撞班表...
                   </div>
+                ) : slotsError ? (
+                  <p role="alert" className="p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{slotsError}</p>
                 ) : availableSlots.length > 0 ? (
                   <div className="grid grid-cols-3 gap-2">
-                    {availableSlots.map(time => (
+                    {availableSlots.map(({ start_time: startTime }) => (
                       <button
-                        key={time}
+                        key={startTime}
                         type="button"
-                        onClick={() => setSelectedTime(time)}
+                        onClick={() => setSelectedStartTime(startTime)}
+                        disabled={isSubmitting}
                         className={`py-2.5 rounded-xl border font-bold transition-all text-xs font-mono
-                          ${selectedTime === time ? 'border-[#8c7654] bg-[#f4f1eb] text-[#8c7654]' : 'border-gray-100 bg-white text-gray-500 hover:border-amber-200'}`}
+                          ${selectedStartTime === startTime ? 'border-[#8c7654] bg-[#f4f1eb] text-[#8c7654]' : 'border-gray-100 bg-white text-gray-500 hover:border-amber-200'}`}
                       >
-                        {time}
+                        {formatTaipeiTime(startTime)}
                       </button>
                     ))}
                   </div>
@@ -561,16 +504,16 @@ const BookingPage = () => {
               {selectedAddons.length > 0 && ` (加購: ${selectedAddons.map(a => a.name).join(', ')})`}
             </p>
             <p className="text-[11px] font-mono text-[#8c7654] font-bold mt-0.5">
-              {selectedDate ? `${selectedDate.getMonth() + 1}/${selectedDate.getDate()}` : ''} {selectedTime || '⏱ 未選時段'}
+              {selectedDate ? `${Number(selectedDate.slice(5, 7))}/${Number(selectedDate.slice(8))}` : ''} {selectedSlot ? formatTaipeiTime(selectedSlot.start_time) : '⏱ 未選時段'}
             </p>
           </div>
 
           <button
             type="button"
             onClick={handleFinalSubmit}
-            disabled={!selectedDate || !selectedTime || isSlotsLoading || isSubmitting}
+            disabled={!canSubmit}
             className={`px-5 py-3.5 rounded-xl font-bold text-xs text-white transition-all flex items-center justify-center space-x-2 shrink-0
-              ${(!selectedDate || !selectedTime || isSlotsLoading || isSubmitting)
+              ${!canSubmit
                 ? 'bg-gray-200 cursor-not-allowed opacity-75 pointer-events-none'
                 : 'bg-[#8c7654] shadow-md active:scale-95 hover:bg-[#7a6648]'}`}
           >

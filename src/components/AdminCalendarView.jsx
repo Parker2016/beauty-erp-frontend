@@ -1,8 +1,9 @@
 // src/components/AdminCalendarView.jsx
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useAdminDashboard } from '../hooks/useAdminDashboard';
 import { useAuth } from '../hooks/useAuth';
 import { getAdminPermissions } from '../utils/adminPermissions';
+import { addCalendarMonths, formatDateKey, formatTaipeiTime, getTaipeiDate } from '../utils/taipeiDate';
 import AppointmentEditModal from './AppointmentEditModal';
 
 const AdminCalendarView = () => {
@@ -23,26 +24,33 @@ const AdminCalendarView = () => {
   // 週視圖手機頁籤索引
   const [mobileWeekSelection, setMobileWeekSelection] = useState(null);
   // 月視圖手機選取的日期 (預設為今天)
-  const [selectedMobileMonthDate, setSelectedMobileMonthDate] = useState(new Date());
+  const [mobileMonthSelection, setSelectedMobileMonthDate] = useState(null);
   // 編輯彈窗開關
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
 
-  const todayStr = new Date().toDateString();
+  const today = getTaipeiDate();
+  const todayStr = today.toDateString();
+  const visibleMonth = formatDateKey(currentDate).slice(0, 7);
+  const defaultMobileDate = formatDateKey(today).startsWith(visibleMonth) ? today : addCalendarMonths(currentDate, 0);
+  const selectedMobileMonthDate = mobileMonthSelection && formatDateKey(mobileMonthSelection).startsWith(visibleMonth)
+    ? mobileMonthSelection
+    : defaultMobileDate;
   const todayIdx = weekDays.findIndex(day => day.toDateString() === todayStr);
   const activeMobileDayIdx = mobileWeekSelection?.weekDays === weekDays ? mobileWeekSelection.index : Math.max(0, todayIdx);
 
   // 💡 自動過濾掉 CANCELLED (已取消) 的預約，保持行事曆清爽
-  const getAppointmentsForDay = (date) => {
-    if (!date) return [];
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    const dateStr = `${year}-${month}-${day}`;
-
-    return appointments.filter(
-      app => app.start_time.startsWith(dateStr) && app.status !== 'CANCELLED'
-    );
-  };
+  const appointmentsByDay = useMemo(() => {
+    const byDay = new Map();
+    for (const app of appointments) {
+      const start = new Date(app.start_time);
+      if (app.status === 'CANCELLED' || !Number.isFinite(start.getTime())) continue;
+      const key = formatDateKey(getTaipeiDate(start));
+      if (!byDay.has(key)) byDay.set(key, []);
+      byDay.get(key).push(app);
+    }
+    return byDay;
+  }, [appointments]);
+  const getAppointmentsForDay = (date) => date ? appointmentsByDay.get(formatDateKey(date)) ?? [] : [];
 
   const renderStatusBadge = (status) => {
     const mapping = {
@@ -205,7 +213,7 @@ const AdminCalendarView = () => {
                   }
 
                   const dayApps = getAppointmentsForDay(day);
-                  const isToday = day.toDateString() === new Date().toDateString();
+                  const isToday = day.toDateString() === todayStr;
 
                   return (
                     <div
@@ -242,7 +250,7 @@ const AdminCalendarView = () => {
                               }`}
                             >
                               <div className="flex items-center justify-between font-medium">
-                                <span className="font-mono text-[10px]">{app.start_time.substring(11, 16)}</span>
+                                <span className="font-mono text-[10px]">{formatTaipeiTime(app.start_time)}</span>
                                 <span className="truncate max-w-[65px] font-bold">{app.customer?.name || app.customer_name}</span>
                               </div>
                             </div>
@@ -265,7 +273,7 @@ const AdminCalendarView = () => {
                       if (!day) return <div key={idx} className="h-9" />;
                       const dayApps = getAppointmentsForDay(day);
                       const isSelected = selectedMobileMonthDate && day.toDateString() === selectedMobileMonthDate.toDateString();
-                      const isToday = day.toDateString() === new Date().toDateString();
+                      const isToday = day.toDateString() === todayStr;
                       const hasApps = dayApps.length > 0;
 
                       return (
@@ -295,12 +303,12 @@ const AdminCalendarView = () => {
                       📅 {selectedMobileMonthDate ? `${selectedMobileMonthDate.getMonth() + 1}月${selectedMobileMonthDate.getDate()}日` : '今日'} 預約排程
                     </h4>
                     <span className="text-[11px] text-gray-400 font-bold">
-                      共 {getAppointmentsForDay(selectedMobileMonthDate || new Date()).length} 筆
+                      共 {getAppointmentsForDay(selectedMobileMonthDate).length} 筆
                     </span>
                   </div>
 
                   <div className="space-y-2">
-                    {getAppointmentsForDay(selectedMobileMonthDate || new Date()).map(app => {
+                    {getAppointmentsForDay(selectedMobileMonthDate).map(app => {
                       const lineName = extractLineName(app);
                       return (
                         <div
@@ -310,7 +318,7 @@ const AdminCalendarView = () => {
                         >
                           <div className="flex-1 min-w-0 mr-2">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-mono text-xs font-bold text-[#8c7654]">⏱ {app.start_time.substring(11, 16)}</span>
+                              <span className="font-mono text-xs font-bold text-[#8c7654]">⏱ {formatTaipeiTime(app.start_time)}</span>
                               <span className="font-black text-sm text-gray-800">{app.customer?.name || app.customer_name}</span>
                               {lineName && (
                                 <span className="text-[10px] bg-emerald-50 text-emerald-700 px-1.5 py-0.2 rounded font-bold border border-emerald-100">
@@ -330,7 +338,7 @@ const AdminCalendarView = () => {
                         </div>
                       );
                     })}
-                    {getAppointmentsForDay(selectedMobileMonthDate || new Date()).length === 0 && (
+                    {getAppointmentsForDay(selectedMobileMonthDate).length === 0 && (
                       <div className="py-8 text-center text-gray-300 text-xs bg-gray-50 rounded-xl border border-dashed border-gray-100">
                         🎉 這天完全沒有預約排程
                       </div>
@@ -350,7 +358,7 @@ const AdminCalendarView = () => {
               <div className="grid grid-cols-7 gap-1 bg-gray-50 p-1 rounded-xl mb-4 md:hidden">
                 {weekDays.map((day, idx) => {
                   const isSelected = activeMobileDayIdx === idx;
-                  const isToday = day.toDateString() === new Date().toDateString();
+                  const isToday = day.toDateString() === todayStr;
                   return (
                     <button
                       key={idx}
@@ -371,7 +379,7 @@ const AdminCalendarView = () => {
               <div className="block md:grid md:grid-cols-7 md:gap-4">
                 {weekDays.map((day, idx) => {
                   const dayApps = getAppointmentsForDay(day);
-                  const isToday = day.toDateString() === new Date().toDateString();
+                  const isToday = day.toDateString() === todayStr;
 
                   return (
                     <div
@@ -416,7 +424,7 @@ const AdminCalendarView = () => {
                               )}
 
                               <p className={`text-xs md:text-[11px] font-mono font-medium tracking-wide ${isCurrentSelected ? 'text-amber-50' : 'text-gray-400'}`}>
-                                ⏱ {app.start_time.substring(11, 16)}
+                                ⏱ {formatTaipeiTime(app.start_time)}
                               </p>
 
                               <p className="text-sm md:text-xs font-bold truncate mt-1">
