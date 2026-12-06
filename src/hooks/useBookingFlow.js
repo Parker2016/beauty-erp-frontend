@@ -34,7 +34,7 @@ export const useBookingFlow = () => {
       try {
         const data = await bookingService.getProviders();
         setProviders(data);
-      } catch (err) {
+      } catch {
         setError('無法載入人員資料，請稍後再試');
       } finally {
         setIsLoading(false);
@@ -60,7 +60,7 @@ export const useBookingFlow = () => {
       setSelectedAddons([]);
       setMonthStatus({});
       setStep(3);
-    } catch (err) {
+    } catch {
       setError('無法載入該美甲師的造型服務項目，請換人試試或稍後再試。');
     } finally {
       setIsLoading(false);
@@ -147,6 +147,12 @@ export const useBookingFlow = () => {
 
   // 防爆連點預約送出
   const submitBooking = async (startTime, liffUser) => {
+    const lineUid = typeof liffUser?.lineUid === 'string' ? liffUser.lineUid.trim() : '';
+    if (!liffUser?.isLoggedIn || !lineUid) {
+      setError('無法確認 LINE 身分，請重新整理頁面並登入 LINE 後再送出預約。');
+      return false;
+    }
+
     if (isSubmitLockedRef.current) {
       console.warn('⚠️ [防爆連點] 點擊過快，第二次請求被源頭鎖成功攔截！');
       return false;
@@ -164,7 +170,7 @@ export const useBookingFlow = () => {
         provider_id: selectedProvider.id,
         service_ids: serviceIds,
         addon_ids: addonIds,
-        line_uid: liffUser?.lineUid || `line_user_${Date.now()}`,
+        line_uid: lineUid,
         line_display_name: lineDisplayName === '無' ? '' : lineDisplayName,
         customer_name: customerData.name,
         customer_phone: customerData.phone,

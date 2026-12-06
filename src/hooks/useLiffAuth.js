@@ -1,68 +1,71 @@
 import { useState, useEffect } from 'react';
 import liff from '@line/liff';
 
+const useMockLiff = import.meta.env.DEV && import.meta.env.VITE_LIFF_MOCK === 'true';
+const signedOutUser = { lineUid: '', lineDisplayName: '', email: '', isLoggedIn: false };
+
 export const useLiffAuth = () => {
-  const [liffUser, setLiffUser] = useState({
-    lineUid: '',
-    name: '',
-    lineDisplayName: '',
-    email: '',
-    isLoggedIn: false
-  });
-  const [isLiffLoading, setIsLiffLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState(() => useMockLiff ? {
+    attempt: 0,
+    user: {
+      lineUid: 'local_test_uid_999',
+      lineDisplayName: '小美',
+      email: 'test@example.com',
+      isLoggedIn: true
+    }
+  } : null);
 
   useEffect(() => {
-    const isDevelopment = 
-      import.meta.env.DEV || 
-      window.location.hostname === 'localhost' || 
-      window.location.hostname === '127.0.0.1';
+    if (useMockLiff) return;
+    let active = true;
 
-    if (isDevelopment) {
-      console.log('[Mock LIFF] 偵測到本地測試環境，已自動啟用 Mock 身份並跳過 LIFF 重定向。');
-      
-      setLiffUser({
-        lineUid: "local_test_uid_999",
-        name: "",
-        lineDisplayName: "小美",
-        email: "test@example.com",
-        isLoggedIn: true
-      });
-      setIsLiffLoading(false);
-      return;
-    }
+    const initLiff = async () => {
+      try {
+        await liff.init({ liffId: '2010936171-7Xd34Q7R' });
+        if (!active) return;
 
-    // 2. 線上正式環境：執行真正的 LINE LIFF 初始化與登入流程
-    const LIFF_ID = "2010936171-7Xd34Q7R"; 
-
-    liff.init({ liffId: LIFF_ID })
-      .then(() => {
         if (!liff.isLoggedIn()) {
-          liff.login();
-        } else {
-          liff.getProfile().then(profile => {
-            setLiffUser({
-              lineUid: profile.userId,
-              name: '',
-              lineDisplayName: profile.displayName || '',
-              email: liff.getDecodedIDToken()?.email || '',
-              isLoggedIn: true
-            });
-            setIsLiffLoading(false);
-          });
+          if (!liff.isInClient()) liff.login();
+          setResult({ attempt, error: '尚未完成 LINE 登入。請重試，或重新整理頁面再登入。' });
+          return;
         }
-      })
-      .catch((err) => {
-        console.error("LINE LIFF 線上初始化失敗:", err);
-        setLiffUser({
-          lineUid: "fallback_user_uid",
-          name: "",
-          lineDisplayName: "訪客 (LINE未授權)",
-          email: "",
-          isLoggedIn: true
-        });
-        setIsLiffLoading(false);
-      });
-  }, []);
 
-  return { liffUser, isLiffLoading };
+        const profile = await liff.getProfile();
+        if (!active) return;
+
+        const lineUid = profile?.userId?.trim();
+        if (!lineUid) {
+          setResult({ attempt, error: '無法取得 LINE 使用者身分。請重試，或重新整理頁面再登入。' });
+          return;
+        }
+
+        setResult({
+          attempt,
+          user: {
+            lineUid,
+            lineDisplayName: profile.displayName || '',
+            email: liff.getDecodedIDToken()?.email || '',
+            isLoggedIn: true
+          }
+        });
+      } catch (error) {
+        if (active) {
+          console.error('LINE LIFF 初始化或登入失敗:', error);
+          setResult({ attempt, error: '無法連接 LINE。請重試，或重新整理頁面再登入。' });
+        }
+      }
+    };
+
+    initLiff();
+    return () => { active = false; };
+  }, [attempt]);
+
+  const currentResult = result?.attempt === attempt ? result : null;
+  return {
+    liffUser: currentResult?.user ?? signedOutUser,
+    isLiffLoading: currentResult === null,
+    liffError: currentResult?.error,
+    retryLiff: () => setAttempt(previous => previous + 1)
+  };
 };

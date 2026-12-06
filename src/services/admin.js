@@ -60,6 +60,10 @@ export const adminService = {
     });
   },
 
+  getAppointmentWithRecord: (appointmentId, signal) => {
+    return http.get(`admin/appointments-records/${appointmentId}/`, { signal });
+  },
+
   /**
    * 聯合更新預約單狀態與施作紀錄 (色號、款式說明、成果照片網址等)
    * @param {number} appointmentId - 預約單 ID

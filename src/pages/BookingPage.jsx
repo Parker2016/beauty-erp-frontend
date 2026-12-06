@@ -1,5 +1,5 @@
 // src/pages/BookingPage.jsx
-import React, { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useBookingFlow } from '../hooks/useBookingFlow';
 import { useLiffAuth } from '../hooks/useLiffAuth';
 import { BookingNoticeModal } from '../components/modals/BookingNoticeModal';
@@ -8,14 +8,14 @@ import { BookingNoticeModal } from '../components/modals/BookingNoticeModal';
 let isGlobalSubmitting = false;
 
 const BookingPage = () => {
-  const { liffUser, isLiffLoading } = useLiffAuth();
+  const { liffUser, isLiffLoading, liffError, retryLiff } = useLiffAuth();
 
   // 預約注意事項彈窗開關 (預設一進入頁面就彈出)
   const [showNoticeModal, setShowNoticeModal] = useState(true);
 
   // 從自訂 Hook 解構出全域狀態與控制大腦 (包含新增的 monthStatus, isMonthLoading, fetchMonthAvailability)
   const {
-    providers, services, isLoading, isSubmitting, error, step, setStep,
+    providers, services, isLoading, isSubmitting, error, step,
     selectedProvider, selectedServices, selectedAddons,
     monthStatus, isMonthLoading,
     availableSlots, isSlotsLoading,
@@ -28,16 +28,12 @@ const BookingPage = () => {
   const [localForm, setLocalForm] = useState({
     name: '',
     phone: '',
-    email: '',
+    email: null,
     birthday: '',
     memo: ''
   });
 
-  useEffect(() => {
-    if (liffUser.email && !localForm.email) {
-      setLocalForm(prev => ({ ...prev, email: liffUser.email }));
-    }
-  }, [liffUser]);
+  const customerEmail = localForm.email ?? liffUser.email;
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
@@ -50,7 +46,7 @@ const BookingPage = () => {
       alert('請填寫姓名與電話！');
       return;
     }
-    submitCustomerData(localForm);
+    submitCustomerData({ ...localForm, email: customerEmail });
   };
 
   // ==========================================
@@ -69,9 +65,9 @@ const BookingPage = () => {
 
       fetchMonthAvailability(selectedProvider.id, year, month).then((firstAvailableDateStr) => {
         // 如果有找到最快可約日，且目前尚未選日期，自動將日曆聚焦並選取該天！
-        if (firstAvailableDateStr && !selectedDate) {
+        if (firstAvailableDateStr) {
           const [y, m, d] = firstAvailableDateStr.split('-').map(Number);
-          setSelectedDate(new Date(y, m - 1, d));
+          setSelectedDate(previous => previous ?? new Date(y, m - 1, d));
         }
       });
     }
@@ -80,8 +76,6 @@ const BookingPage = () => {
   // 核心連動：當點選特定日期時，呼叫單日具體可用時段
   useEffect(() => {
     if (step === 5 && selectedDate && selectedProvider && selectedServices.length > 0) {
-      setSelectedTime('');
-
       const year = selectedDate.getFullYear();
       const month = String(selectedDate.getMonth() + 1).padStart(2, '0');
       const day = String(selectedDate.getDate()).padStart(2, '0');
@@ -149,7 +143,7 @@ const BookingPage = () => {
           btnTarget.removeAttribute('disabled');
         }
       }
-    } catch (err) {
+    } catch {
       isGlobalSubmitting = false;
       if (btnTarget) {
         btnTarget.style.pointerEvents = 'auto';
@@ -162,6 +156,15 @@ const BookingPage = () => {
     isGlobalSubmitting = false;
     resetFlow();
   };
+
+  if (liffError) {
+    return (
+      <div className="min-h-screen flex flex-col justify-center items-center text-center px-5 bg-[#fcfbfa] space-y-3">
+        <p role="alert" className="text-sm font-bold text-red-500">{liffError}</p>
+        <button type="button" onClick={retryLiff} className="px-5 py-2.5 rounded-xl bg-[#8c7654] text-white text-xs font-bold">重試 LINE 登入</button>
+      </div>
+    );
+  }
 
   if (isLoading && step === 1) {
     return <div className="min-h-screen flex justify-center items-center text-[#8c7654] font-bold bg-[#fcfbfa]">沙龍行事曆同步中...</div>;
@@ -240,7 +243,7 @@ const BookingPage = () => {
 
             <div className="space-y-1">
               <label className="text-xs font-bold text-gray-600 block">電子信箱</label>
-              <input type="email" name="email" value={localForm.email} onChange={handleInputChange} placeholder="example@gmail.com (選填)" className="w-full p-3 border border-gray-100 rounded-xl focus:outline-none focus:border-[#8c7654] bg-gray-50 text-sm" />
+              <input type="email" name="email" value={customerEmail} onChange={handleInputChange} placeholder="example@gmail.com (選填)" className="w-full p-3 border border-gray-100 rounded-xl focus:outline-none focus:border-[#8c7654] bg-gray-50 text-sm" />
             </div>
 
             <div className="space-y-1">
@@ -381,7 +384,10 @@ const BookingPage = () => {
 
             <button
               type="button"
-              onClick={confirmAddonsAndGoToCalendar}
+              onClick={() => {
+                setSelectedTime('');
+                confirmAddonsAndGoToCalendar();
+              }}
               className="w-full py-3.5 bg-gray-900 text-white rounded-xl font-bold text-xs shadow-md hover:bg-black transition-all active:scale-95"
             >
               下一步：前往挑選可預約時段 ➔
@@ -465,7 +471,11 @@ const BookingPage = () => {
                     <div key={i} className="flex flex-col items-center justify-center">
                       <button
                         type="button"
-                        onClick={() => isAvailable && setSelectedDate(dateObj)}
+                        onClick={() => {
+                          if (!isAvailable || active) return;
+                          setSelectedDate(dateObj);
+                          setSelectedTime('');
+                        }}
                         disabled={!isAvailable}
                         className={`w-9 h-9 rounded-xl font-bold transition-all text-xs flex flex-col items-center justify-center relative
                           ${active

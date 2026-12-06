@@ -1,11 +1,29 @@
 // src/hooks/useDesignCalculator.js
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { quoteService } from '../services/quote';
 
+const getQuoteSnapshot = async (appointmentId) => {
+    try {
+        const snapshot = await quoteService.getQuote(appointmentId);
+        if (!Array.isArray(snapshot?.items)) throw new Error('報價明細格式錯誤。');
+        return snapshot;
+    } catch (error) {
+        if (error.response?.status === 404 && error.response.data?.has_quote === false) return null;
+        throw error;
+    }
+};
+
 export const useDesignCalculator = (appointmentId) => {
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState(null);
+    const [loadResult, setLoadResult] = useState(null);
+    const [loadAttempt, setLoadAttempt] = useState(0);
+    const [saveError, setSaveError] = useState(null);
     const [isSaving, setIsSaving] = useState(false);
+    const saveLock = useRef(false);
+    const [itemsEdited, setItemsEdited] = useState(false);
+    const currentLoad = loadResult?.appointmentId === appointmentId && loadResult?.attempt === loadAttempt ? loadResult : null;
+    const loading = currentLoad === null;
+    const error = currentLoad?.error;
+    const snapshot = currentLoad?.snapshot;
     
     // 原始菜單資料 (從 API 抓回來供設定面板與初始渲染使用)
     const [menuItems, setMenuItems] = useState([]);
@@ -26,106 +44,85 @@ export const useDesignCalculator = (appointmentId) => {
     // ==========================================
     // 2. 初始化與撈取資料 (Menu & Snapshot)
     // ==========================================
-    const loadCalculatorData = useCallback(async () => {
-        setLoading(true);
-        setError(null);
-        
-        try {
-            // 💡 修正 1：動態決定要發送幾個 API 請求
-            const apiCalls = [quoteService.getDesignPrices(1)];
-            if (appointmentId) {
-                apiCalls.push(quoteService.getQuote(appointmentId));
-            }
-
-            // 平行發送請求
-            const results = await Promise.allSettled(apiCalls);
-
-            // 處理菜單資料 (永遠是陣列的第一個)
-            const menuRes = results[0];
-            let currentMenu = [];
-            if (menuRes.status === 'fulfilled') {
-                currentMenu = menuRes.value.data || menuRes.value;
-                setMenuItems(currentMenu);
-            }
-
-            // 💡 修正 2：如果有發送快照請求，它會是陣列的第二個
-            const quoteRes = appointmentId ? results[1] : null;
-            const snapshot = (quoteRes && quoteRes.status === 'fulfilled') ? (quoteRes.value.data || quoteRes.value) : null;
-
-            // 判斷是否有成功拿到歷史快照
-            if (snapshot && Array.isArray(snapshot.items)) {
-                 setDeposit(Number(snapshot.deposit) || 0);
-                 setDiscount(Number(snapshot.discount) || 0);
-                 
-                 // 將快照項目還原回狀態中
-                 const newAddonCounts = {};
-                 const newStyleCounts = {};
-                 const newCustomStyles = [];
-                 
-                 snapshot.items.forEach(item => {
-                     if (item.category === 'BASE') {
-                        const baseItem = currentMenu.find(m => m.name === item.item_name && m.category === 'BASE');
-                        if(baseItem) setSelectedBaseId(baseItem.id);
-                     }
-                     else if (item.category === 'REMOVAL') {
-                         const removalItem = currentMenu.find(m => m.name === item.item_name && m.category === 'REMOVAL');
-                         if(removalItem) setSelectedRemovalId(removalItem.id);
-                     }
-                     else if (item.category === 'ADDON') {
-                         const addonItem = currentMenu.find(m => m.name === item.item_name && m.category === 'ADDON');
-                         if(addonItem) newAddonCounts[addonItem.id] = item.quantity;
-                     }
-                     else if (item.category === 'STYLE') {
-                         if (item.is_custom) {
-                             newCustomStyles.push({
-                                 id: `custom_${Date.now()}_${Math.random()}`,
-                                 name: item.item_name,
-                                 price: Number(item.unit_price),
-                                 count: item.quantity,
-                                 is_custom: true
-                             });
-                         } else {
-                             const styleItem = currentMenu.find(m => m.name === item.item_name && m.category === 'STYLE');
-                             if(styleItem) newStyleCounts[styleItem.id] = item.quantity;
-                         }
-                     }
-                 });
-                 
-                 setAddonCounts(newAddonCounts);
-                 setStyleCounts(newStyleCounts);
-                 setCustomStyles(newCustomStyles);
-                 
-            } else {
-                 // 沒快照（或者是獨立報價模式），載入乾淨的預設狀態
-                 const firstBase = currentMenu.find(m => m.category === 'BASE');
-                 setSelectedBaseId(firstBase ? firstBase.id : null);
-                 
-                 setAddonCounts({});
-                 setStyleCounts({});
-                 setCustomStyles([]);
-                 setSelectedRemovalId(null);
-                 setDeposit(0);
-                 setDiscount(0);
-            }
-
-        } catch (err) {
-            setError("載入價目表失敗，請重試。");
-        } finally {
-            setLoading(false);
-        }
-    }, [appointmentId]);
-
     useEffect(() => {
+        let active = true;
+
+        const loadCalculatorData = async () => {
+            try {
+                const [currentMenu, snapshot] = await Promise.all([
+                    quoteService.getDesignPrices(1),
+                    appointmentId ? getQuoteSnapshot(appointmentId) : null
+                ]);
+                if (!active) return;
+                if (!Array.isArray(currentMenu)) throw new Error('價目表格式錯誤。');
+
+                let baseId = snapshot ? null : currentMenu.find(item => item.category === 'BASE')?.id ?? null;
+                let removalId = null;
+                const newAddonCounts = {};
+                const newStyleCounts = {};
+                const newCustomStyles = [];
+
+                snapshot?.items.forEach(item => {
+                    if (item.category === 'STYLE' && item.is_custom) {
+                        newCustomStyles.push({
+                            id: `custom_${item.id}`,
+                            name: item.item_name,
+                            price: Number(item.unit_price),
+                            count: item.quantity,
+                            is_custom: true
+                        });
+                        return;
+                    }
+
+                    const menuItem = currentMenu.find(m => m.name === item.item_name && m.category === item.category);
+                    if (!menuItem) return;
+                    if (item.category === 'BASE') baseId = menuItem.id;
+                    if (item.category === 'REMOVAL') removalId = menuItem.id;
+                    if (item.category === 'ADDON') newAddonCounts[menuItem.id] = item.quantity;
+                    if (item.category === 'STYLE') newStyleCounts[menuItem.id] = item.quantity;
+                });
+
+                setMenuItems(currentMenu);
+                setSelectedBaseId(baseId);
+                setSelectedRemovalId(removalId);
+                setAddonCounts(newAddonCounts);
+                setStyleCounts(newStyleCounts);
+                setCustomStyles(newCustomStyles);
+                setDeposit(Number(snapshot?.deposit) || 0);
+                setDiscount(Number(snapshot?.discount) || 0);
+                setItemsEdited(false);
+                setLoadResult({ appointmentId, attempt: loadAttempt, snapshot });
+            } catch {
+                if (active) {
+                    setLoadResult({
+                        appointmentId,
+                        attempt: loadAttempt,
+                        error: appointmentId ? '無法載入單據快照與價目表，請重試。' : '載入價目表失敗，請重試。'
+                    });
+                }
+            }
+        };
+
         loadCalculatorData();
-    }, [loadCalculatorData]);
+        return () => { active = false; };
+    }, [appointmentId, loadAttempt]);
 
     // ==========================================
     // 3. UI 互動操作函式 (Actions)
     // ==========================================
-    const handleSelectBase = (id) => setSelectedBaseId(id);
-    const handleToggleRemoval = (id) => setSelectedRemovalId(prev => prev === id ? null : id);
+    const handleSelectBase = (id) => {
+        if (id === selectedBaseId) return;
+        setItemsEdited(true);
+        setSelectedBaseId(id);
+    };
+    const handleToggleRemoval = (id) => {
+        setItemsEdited(true);
+        setSelectedRemovalId(prev => prev === id ? null : id);
+    };
     
     const handleChangeAddon = (id, delta) => {
+        if (delta < 0 && !addonCounts[id]) return;
+        setItemsEdited(true);
         setAddonCounts(prev => ({
             ...prev,
             [id]: Math.max(0, (prev[id] || 0) + delta)
@@ -133,6 +130,7 @@ export const useDesignCalculator = (appointmentId) => {
     };
 
     const handleCycleStyle = (id) => {
+        setItemsEdited(true);
         // 依照設計：點擊 +1，大於10歸零
         setStyleCounts(prev => ({
             ...prev,
@@ -141,6 +139,7 @@ export const useDesignCalculator = (appointmentId) => {
     };
 
     const handleAddCustomStyle = (name, price, count) => {
+        if (count > 0) setItemsEdited(true);
         setCustomStyles(prev => [...prev, {
             id: `custom_${Date.now()}`,
             name, price, count, is_custom: true
@@ -148,6 +147,7 @@ export const useDesignCalculator = (appointmentId) => {
     };
 
     const handleReset = () => {
+        setItemsEdited(true);
         setAddonCounts({});
         setStyleCounts({});
         setCustomStyles([]);
@@ -162,6 +162,13 @@ export const useDesignCalculator = (appointmentId) => {
     // 4. 即時金額結算與明細打包 (Calculations)
     // ==========================================
     const checkoutData = useMemo(() => {
+        if (snapshot && !itemsEdited) {
+            const subtotal = Number(snapshot.subtotal);
+            const amountsChanged = deposit !== Number(snapshot.deposit) || discount !== Number(snapshot.discount);
+            const total = amountsChanged ? Math.max(0, subtotal - deposit - discount) : Number(snapshot.total_amount);
+            return { subtotal, total, activeItems: snapshot.items };
+        }
+
         let subtotal = 0;
         const activeItems = [];
 
@@ -208,37 +215,40 @@ export const useDesignCalculator = (appointmentId) => {
         const total = Math.max(0, subtotal - deposit - discount);
 
         return { subtotal, total, activeItems };
-    }, [menuItems, selectedBaseId, selectedRemovalId, addonCounts, styleCounts, customStyles, deposit, discount]);
+    }, [snapshot, itemsEdited, menuItems, selectedBaseId, selectedRemovalId, addonCounts, styleCounts, customStyles, deposit, discount]);
 
     // ==========================================
     // 5. 儲存快照至後端 (Save API)
     // ==========================================
     const saveCalculatorQuote = async (formattedReceipt) => {
-        if (!appointmentId) return;
+        if (!appointmentId || loading || error || saveLock.current) return false;
+        saveLock.current = true;
         setIsSaving(true);
+        setSaveError(null);
         try {
             const payload = {
                 deposit,
                 discount,
                 subtotal: checkoutData.subtotal,
-                total_amount: checkoutData.total,
-                formatted_receipt: formattedReceipt || '',
-                items: checkoutData.activeItems
+                total_amount: checkoutData.total
             };
+            if (!snapshot || itemsEdited) payload.items = checkoutData.activeItems;
+            if (formattedReceipt) payload.formatted_receipt = formattedReceipt;
             
             await quoteService.saveQuote(appointmentId, payload);
             return true;
-        } catch (err) {
-            setError("儲存快照失敗，請稍後再試。");
+        } catch {
+            setSaveError('儲存快照失敗，請稍後再試。');
             return false;
         } finally {
+            saveLock.current = false;
             setIsSaving(false);
         }
     };
 
     return {
         // State & Data
-        loading, error, isSaving,
+        loading, error, saveError, isSaving,
         menuItems,
         deposit, setDeposit,
         discount, setDiscount,
@@ -262,7 +272,7 @@ export const useDesignCalculator = (appointmentId) => {
             addCustomStyle: handleAddCustomStyle,
             reset: handleReset,
             saveQuote: saveCalculatorQuote,
-            refreshMenu: loadCalculatorData // 給後台設定 Modal 存檔後刷新用
+            refreshMenu: () => setLoadAttempt(attempt => attempt + 1)
         }
     };
 };
