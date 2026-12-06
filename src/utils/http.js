@@ -1,8 +1,8 @@
 import axios from 'axios';
-import { clearSession, getAccessToken, getRefreshToken, getSession, updateSessionTokens } from './session';
+import { clearSession, getAccessToken, getRefreshToken, getSession, updateSessionTokens } from './session.js';
 
 const http = axios.create({
-    baseURL: import.meta.env.VITE_API_URL,
+    baseURL: import.meta.env?.VITE_API_URL,
     timeout: 10000,
     headers: {
         'Content-Type': 'application/json',
