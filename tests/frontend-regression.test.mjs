@@ -14,27 +14,23 @@ import {
 
 const handService = { id: 1, category: 'HAND' };
 const anotherHandService = { id: 2, category: 'HAND' };
-const earService = { id: 3, category: 'EAR' };
+const footService = { id: 3, category: 'FOOT' };
 
-test('同一服務分類可累加選取，再點已選項目只取消該項', () => {
-  const selected = toggleBookingService([handService], anotherHandService);
-  assert.deepEqual(selected, [handService, anotherHandService]);
-  assert.deepEqual(toggleBookingService(selected, handService), [anotherHandService]);
+test('不同服務分類可同時選取', () => {
+  const selected = toggleBookingService([], handService);
+  assert.deepEqual(toggleBookingService(selected, footService), [handService, footService]);
 });
 
-test('選取不同服務分類會清空原分類，只保留新點擊的項目', () => {
-  const selected = [handService, anotherHandService];
-  assert.deepEqual(toggleBookingService(selected, earService), [earService]);
-  assert.deepEqual(selected, [handService, anotherHandService]);
+test('點選同分類的另一項目時，只替換該分類的選項', () => {
+  const selected = [handService, footService];
+  assert.deepEqual(toggleBookingService(selected, anotherHandService), [footService, anotherHandService]);
+  assert.deepEqual(selected, [handService, footService]);
 });
 
-test('取消同分類所有項目後，可以重新選擇任一服務分類', () => {
-  const remaining = toggleBookingService([handService, anotherHandService], handService);
-  const cleared = toggleBookingService(remaining, anotherHandService);
-  assert.deepEqual(cleared, []);
-  for (const service of [handService, earService, { id: 4, category: 'FOOT' }, { id: 5, category: 'PURE_REMOVAL' }]) {
-    assert.deepEqual(toggleBookingService(cleared, service), [service]);
-  }
+test('再點已選服務只取消該項，保留其他分類', () => {
+  const remaining = toggleBookingService([handService, footService], { ...handService });
+  assert.deepEqual(remaining, [footService]);
+  assert.deepEqual(toggleBookingService(remaining, footService), []);
 });
 
 test('店長、已指派員工與訪客使用各自的權限範圍', () => {
