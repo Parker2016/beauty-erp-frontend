@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { getDashboardDateRange, getDashboardPeriodMetrics } from '../src/utils/adminDashboard.js';
 import { getAdminPermissions, getAppointmentEditableFields } from '../src/utils/adminPermissions.js';
 import { buildAppointmentPatch, getAppointmentEditForm } from '../src/utils/appointmentEdit.js';
 import { getApiErrorMessage } from '../src/utils/error.js';
@@ -23,6 +24,46 @@ test('店長、已指派員工與訪客使用各自的權限範圍', () => {
     assert.equal(permissions.canManageShop, false);
     assert.equal(permissions.staffProviderId, null);
   }
+});
+
+test('營運看板以所選區間顯示營收、拆帳與預約數', () => {
+  const stats = {
+    revenue: { today: 300, week: 900, month: 2400 },
+    today_counts: { total: 10, pending: 5, confirmed: 5 },
+    period: {
+      start_date: '2026-11-01', end_date: '2026-11-30',
+      revenue: {
+        total: 1200,
+        by_payment_method: { CASH: 500, TRANSFER: 600, UNCLASSIFIED: 100 },
+        by_service_category: { NAIL: 800, EAR: 400 },
+      },
+      counts: { total: 4, pending: 1, confirmed: 2 },
+    },
+  };
+  assert.deepEqual(getDashboardPeriodMetrics(stats), {
+    totalRevenue: '$1,200',
+    paymentBreakdown: [
+      { label: '現金', amount: '$500' }, { label: '匯款', amount: '$600' }, { label: '未分類', amount: '$100' },
+    ],
+    serviceBreakdown: [{ label: '美甲', amount: '$800' }, { label: '采耳', amount: '$400' }],
+    counts: { total: 4, pending: 1, confirmed: 2 },
+  });
+
+  const emptyMetrics = {
+    totalRevenue: '$0',
+    paymentBreakdown: [
+      { label: '現金', amount: '$0' }, { label: '匯款', amount: '$0' }, { label: '未分類', amount: '$0' },
+    ],
+    serviceBreakdown: [{ label: '美甲', amount: '$0' }, { label: '采耳', amount: '$0' }],
+    counts: { total: 0, pending: 0, confirmed: 0 },
+  };
+  assert.deepEqual(getDashboardPeriodMetrics(undefined), emptyMetrics);
+  assert.deepEqual(getDashboardPeriodMetrics({ ...stats, period: undefined }), emptyMetrics);
+  assert.deepEqual(getDashboardPeriodMetrics({ period: {
+    revenue: { total: 0, by_payment_method: { CASH: 0, TRANSFER: 0, UNCLASSIFIED: 0 },
+      by_service_category: { NAIL: 0, EAR: 0 } },
+    counts: { total: 0, pending: 0, confirmed: 0 },
+  } }), emptyMetrics);
 });
 
 const staff = { role: 'STAFF', shop_id: 18, provider_id: 41 };
@@ -196,6 +237,33 @@ describe('JWT 請求與工作階段', () => {
   });
 
   const refreshRequests = () => requests.filter(({ config }) => config.url === 'auth/refresh/');
+
+  test('週月切換、翻頁與設計師篩選使行事曆及統計送出相同的查詢參數', async () => {
+    const { adminService } = await import('../src/services/admin.js');
+    const november = getTaipeiDate(new Date('2026-11-29T16:00:00Z'));
+    const december = addCalendarMonths(november, 1);
+    for (const [mode, day, provider, expected] of [
+      ['month', november, 'all', { start_date: '2026-11-01', end_date: '2026-11-30' }],
+      ['week', november, 'all', { start_date: '2026-11-30', end_date: '2026-12-06' }],
+      ['week', november, '41', { start_date: '2026-11-30', end_date: '2026-12-06', provider_id: '41' }],
+      ['month', december, '41', { start_date: '2026-12-01', end_date: '2026-12-31', provider_id: '41' }],
+    ]) {
+      const { startDate, endDate } = getDashboardDateRange(mode, day, getCalendarWeek(day));
+      const pending = adminService.getDashboardData(startDate, endDate, provider);
+      assert.equal(requests.length, 2);
+      const [calendar, stats] = requests.splice(0);
+      assert.equal(calendar.config.url, 'admin/calendar/');
+      assert.equal(stats.config.url, 'admin/stats/');
+      assert.deepEqual(calendar.config.params, expected);
+      assert.deepEqual(stats.config.params, expected);
+      assert.equal(calendar.authorization, 'Bearer old-access');
+      assert.equal(stats.authorization, 'Bearer old-access');
+      const statsData = { period: { start_date: startDate, end_date: endDate } };
+      stats.respond(statsData);
+      calendar.respond([]);
+      assert.deepEqual(await pending, [[], statsData]);
+    }
+  });
 
   test('編輯收款方式使用帶 JWT 的單欄 PATCH', async () => {
     const { adminService } = await import('../src/services/admin.js');

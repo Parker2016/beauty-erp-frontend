@@ -1,6 +1,12 @@
 // src/services/admin.js
 import http from '../utils/http.js';
 
+const dashboardParams = (startDate, endDate, providerId) => ({
+  start_date: startDate,
+  end_date: endDate,
+  ...(providerId && providerId !== 'all' ? { provider_id: providerId } : {})
+});
+
 /**
  * 業主後台管理核心 API 服務模組
  */
@@ -16,32 +22,23 @@ export const adminService = {
    * @param {string|number} [providerId='all'] - 美甲師 ID (選填，預設 'all')
    * @returns {Promise<Array>} 預約卡片清單
    */
-  getCalendarAppointments: (startDate, endDate, providerId = 'all') => {
-    const params = { start_date: startDate, end_date: endDate };
-    
-    // 💡 只有當有指定特定美甲師（非 'all' 且不為空）時才帶入 provider_id
-    if (providerId && providerId !== 'all') {
-      params.provider_id = providerId;
-    }
-
-    return http.get('admin/calendar/', { params });
-  },
+  getCalendarAppointments: (startDate, endDate, providerId = 'all') =>
+    http.get('admin/calendar/', { params: dashboardParams(startDate, endDate, providerId) }),
 
   /**
-   * 取得今日/本週/本月營收與看盤關鍵指標 (KPI Stats)
+   * 取得指定日期區間的營收與預約指標
+   * @param {string} startDate - 開始日期 (格式：'YYYY-MM-DD')
+   * @param {string} endDate - 結束日期 (格式：'YYYY-MM-DD')
    * @param {string|number} [providerId='all'] - 美甲師 ID (選填，預設 'all')
    * @returns {Promise<Object>} 營收統計數據物件
    */
-  getDashboardStats: (providerId = 'all') => {
-    const params = {};
+  getDashboardStats: (startDate, endDate, providerId = 'all') =>
+    http.get('admin/stats/', { params: dashboardParams(startDate, endDate, providerId) }),
 
-    // 💡 只有當有指定特定美甲師（非 'all' 且不為空）時才帶入 provider_id
-    if (providerId && providerId !== 'all') {
-      params.provider_id = providerId;
-    }
-
-    return http.get('admin/stats/', { params });
-  },
+  getDashboardData: (startDate, endDate, providerId) => Promise.all([
+    adminService.getCalendarAppointments(startDate, endDate, providerId),
+    adminService.getDashboardStats(startDate, endDate, providerId)
+  ]),
 
   // =========================================================================
   // 2. 預約單與施作紀錄管理 (Appointments & Records)
