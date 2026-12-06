@@ -6,7 +6,6 @@ const serviceGroups = [
 ];
 
 export default function BookingServiceStep({ selectedProvider, services, selectedServices, onToggle, onContinue }) {
-  const activeCategory = selectedServices[0]?.category;
   const mainServices = services.filter(service => !service.is_addon);
 
   return (
@@ -15,25 +14,25 @@ export default function BookingServiceStep({ selectedProvider, services, selecte
         <h2 className="text-lg font-black text-gray-800">想預約什麼服務呢？</h2>
         <p className="text-xs text-gray-400 mt-0.5">已指定服務人員：{selectedProvider.name}</p>
         <p className="mt-3 rounded-xl border border-[#eee8df] bg-[#f4f1eb] px-3 py-2 text-xs leading-relaxed text-[#746044]">
-          同一分類內可複選。選擇其他分類時，會取消原分類的選項。
+          不同分類可同時搭配預約；同一分類內限選一項
         </p>
       </div>
 
       {serviceGroups.map(({ category, title }) => {
         const groupServices = mainServices.filter(service => service.category === category);
         if (groupServices.length === 0) return null;
-        const isActive = category === activeCategory;
+        const selectedService = selectedServices.find(service => service.category === category);
 
         return (
           <div key={category} className="space-y-2">
             <h3 className={`text-xs font-black tracking-wider px-3 py-1.5 rounded-lg w-max
-              ${isActive ? 'bg-[#8c7654] text-white' : 'bg-[#f4f1eb]/60 text-[#8c7654]'}`}>
+              ${selectedService ? 'bg-[#8c7654] text-white' : 'bg-[#f4f1eb]/60 text-[#8c7654]'}`}>
               {title}
-              {isActive && <span className="ml-2 font-medium">已選分類</span>}
+              {selectedService && <span className="ml-2 font-medium">已選 1 項</span>}
             </h3>
             <div className="space-y-2.5">
               {groupServices.map((s) => {
-                const isChecked = selectedServices.some(item => item.id === s.id);
+                const isChecked = selectedService?.id === s.id;
                 return (
                   <button
                     key={s.id}
