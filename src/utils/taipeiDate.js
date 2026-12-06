@@ -19,6 +19,19 @@ export const formatDateKey = (date) => {
 
 export const formatTaipeiTime = (timestamp) => taipeiTime.format(new Date(timestamp));
 
+export const formatTaipeiDateTimeInput = (timestamp) => {
+  if (!timestamp) return '';
+  const instant = new Date(timestamp);
+  if (!Number.isFinite(instant.getTime())) return '';
+  return `${formatDateKey(getTaipeiDate(instant))}T${formatTaipeiTime(instant)}`;
+};
+
+export const serializeTaipeiDateTimeInput = (value) => {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
+  const timestamp = `${value}:00+08:00`;
+  return formatTaipeiDateTimeInput(timestamp) === value ? timestamp : null;
+};
+
 export const addCalendarDays = (date, days) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
 export const addCalendarMonths = (date, months) => new Date(date.getFullYear(), date.getMonth() + months, 1);
 

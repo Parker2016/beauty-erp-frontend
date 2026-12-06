@@ -1,18 +1,21 @@
 // src/components/AppointmentEditModal.jsx
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { adminService } from '../services/admin';
 import { useAuth } from '../hooks/useAuth';
-import { getAdminPermissions } from '../utils/adminPermissions';
+import { getAdminPermissions, getAppointmentEditableFields } from '../utils/adminPermissions';
+import { buildAppointmentPatch, getAppointmentEditForm } from '../utils/appointmentEdit';
 import { getApiErrorMessage } from '../utils/error';
+import { getTaipeiDate, serializeTaipeiDateTimeInput } from '../utils/taipeiDate';
 import AppointmentCalculatorModal from './calculator/AppointmentCalculatorModal';
 
 const panelClassName = 'bg-white w-full max-w-2xl rounded-3xl shadow-2xl overflow-hidden relative z-10 max-h-[90vh] flex flex-col animate-fade-in-up';
 
-const AppointmentEditor = ({ appointmentId, canManageShop, onClose, onRefresh }) => {
+const AppointmentEditor = ({ appointmentId, user, onClose, onRefresh }) => {
     const [detail, setDetail] = useState(null);
     const [loadAttempt, setLoadAttempt] = useState(0);
     const [formChanges, setFormChanges] = useState({});
     const [isSaving, setIsSaving] = useState(false);
+    const saveLock = useRef(false);
     const [error, setError] = useState(null);
     const [isCalcOpen, setIsCalcOpen] = useState(false);
     const [isCopied, setIsCopied] = useState(false); // 💡 一鍵複製回饋狀態
@@ -67,18 +70,11 @@ const AppointmentEditor = ({ appointmentId, canManageShop, onClose, onRefresh })
         );
     }
 
-    const initialForm = {
-        status: appointment.status || 'PENDING',
-        start_time: appointment.start_time ? appointment.start_time.replace(' ', 'T').substring(0, 16) : '',
-        final_price: appointment.final_price ?? '',
-        materials_note: appointment.record?.materials_note ?? '',
-        image_url: appointment.record?.image_url ?? ''
-    };
+    const editableFields = getAppointmentEditableFields(user, appointment);
+    const canEdit = editableFields.includes('status');
+    const initialForm = getAppointmentEditForm(appointment);
     const formState = { ...initialForm, ...formChanges };
-    const materialsChanged = formState.materials_note !== initialForm.materials_note;
-    const imageChanged = formState.image_url !== initialForm.image_url;
-    const recordChanged = materialsChanged || imageChanged;
-    const canSave = canManageShop || recordChanged;
+    const payload = buildAppointmentPatch(initialForm, formState, editableFields);
 
     const handleFieldChange = (field, value) => {
         setFormChanges(prev => ({ ...prev, [field]: value }));
@@ -86,26 +82,10 @@ const AppointmentEditor = ({ appointmentId, canManageShop, onClose, onRefresh })
 
     const handleFormSubmit = async (e) => {
         e.preventDefault();
-        if (!canSave || isSaving || isCalcOpen) return;
+        if (!payload || saveLock.current || isCalcOpen) return;
+        saveLock.current = true;
         setIsSaving(true);
         setError(null);
-
-        const payload = canManageShop ? {
-            status: formState.status,
-            start_time: formState.start_time,
-            final_price: formState.final_price === '' ? null : Number(formState.final_price)
-        } : {};
-        if (recordChanged) {
-            // 後端更新 record 時會替省略的欄位填入預設值，因此保留另一欄的原值。
-            const record = {};
-            if (materialsChanged || appointment.record?.materials_note) record.materials_note = formState.materials_note;
-            if (imageChanged) {
-                record.image_url = formState.image_url;
-            } else if (appointment.record?.image_url !== '' && appointment.record?.image_url !== undefined) {
-                record.image_url = appointment.record.image_url;
-            }
-            payload.record = record;
-        }
 
         try {
             await adminService.updateAppointmentWithRecord(appointment.id, payload);
@@ -114,12 +94,20 @@ const AppointmentEditor = ({ appointmentId, canManageShop, onClose, onRefresh })
         } catch (err) {
             setError(getApiErrorMessage(err, '儲存失敗，請稍後再試。'));
         } finally {
+            saveLock.current = false;
             setIsSaving(false);
         }
     };
 
     const handleCalculatorConfirm = (calculatedTotal) => {
-        handleFieldChange('final_price', calculatedTotal);
+        // 結帳快照已回寫整數實收，更新基準讓後續 PATCH 只送其餘變更。
+        setDetail({ appointment: { ...appointment, final_price: Math.trunc(calculatedTotal) } });
+        setFormChanges(previous => {
+            const changes = { ...previous };
+            delete changes.final_price;
+            return changes;
+        });
+        onRefresh();
     };
 
     // 動態推導系統原定價基準線
@@ -133,18 +121,12 @@ const AppointmentEditor = ({ appointmentId, canManageShop, onClose, onRefresh })
     const generateCustomerReplyText = () => {
         // 格式化時間 (動態讀取 formState.start_time，若有改時間會即時連動)
         let formattedTime = '預約時段確認中';
-        if (formState.start_time) {
-            const dateObj = new Date(formState.start_time);
-            if (!isNaN(dateObj.getTime())) {
-                const days = ['日', '一', '二', '三', '四', '五', '六'];
-                const y = dateObj.getFullYear();
-                const m = String(dateObj.getMonth() + 1).padStart(2, '0');
-                const d = String(dateObj.getDate()).padStart(2, '0');
-                const dayName = days[dateObj.getDay()];
-                const hh = String(dateObj.getHours()).padStart(2, '0');
-                const mm = String(dateObj.getMinutes()).padStart(2, '0');
-                formattedTime = `${y}/${m}/${d} (${dayName}) ${hh}:${mm}`;
-            }
+        const startTime = serializeTaipeiDateTimeInput(formState.start_time);
+        if (startTime) {
+            const [date, time] = formState.start_time.split('T');
+            const [year, month, day] = date.split('-').map(Number);
+            const dayName = ['日', '一', '二', '三', '四', '五', '六'][getTaipeiDate(new Date(startTime)).getDay()];
+            formattedTime = `${year}/${month}/${day} (${dayName}) ${time}`;
         }
 
         // 施作項目
@@ -213,11 +195,11 @@ const AppointmentEditor = ({ appointmentId, canManageShop, onClose, onRefresh })
 
                             {/* 預約狀態變更 */}
                             <div>
-                                <label className="block text-[11px] font-bold text-gray-400 mb-1">{canManageShop ? '預約狀態變更' : '預約狀態（唯讀）'}</label>
+                                <label className="block text-[11px] font-bold text-gray-400 mb-1">{canEdit ? '預約狀態變更' : '預約狀態（唯讀）'}</label>
                                 <div className="relative w-full">
                                     <select
                                         value={formState.status}
-                                        disabled={!canManageShop}
+                                        disabled={!canEdit}
                                         onChange={(e) => handleFieldChange('status', e.target.value)}
                                         className="w-full appearance-none p-3 pr-10 border border-gray-100 rounded-xl bg-gray-50 text-base sm:text-sm font-bold text-gray-700 focus:outline-none focus:border-[#8c7654] h-[48px] cursor-pointer"
                                     >
@@ -234,11 +216,11 @@ const AppointmentEditor = ({ appointmentId, canManageShop, onClose, onRefresh })
 
                             {/* 調整預約時間輸入框 */}
                             <div>
-                                <label className="block text-[11px] font-bold text-blue-800 mb-1">{canManageShop ? '⏱ 變更預約時間' : '⏱ 預約時間（唯讀）'}</label>
+                                <label className="block text-[11px] font-bold text-blue-800 mb-1">{canEdit ? '⏱ 變更預約時間（台北時間）' : '⏱ 預約時間（唯讀）'}</label>
                                 <input
                                     type="datetime-local"
-                                    readOnly={!canManageShop}
-                                    required={canManageShop}
+                                    readOnly={!canEdit}
+                                    required={canEdit}
                                     value={formState.start_time}
                                     onChange={(e) => handleFieldChange('start_time', e.target.value)}
                                     className="w-full p-3 border border-blue-100 bg-blue-50/5 rounded-xl text-base sm:text-sm font-mono font-bold text-gray-700 focus:outline-none focus:border-blue-500 h-[48px] cursor-pointer"
@@ -248,24 +230,40 @@ const AppointmentEditor = ({ appointmentId, canManageShop, onClose, onRefresh })
                             {/* 現場實收改價 */}
                             <div>
                                 <label className="flex justify-between items-end mb-1">
-                                    <span className="text-[11px] font-bold text-amber-800">{canManageShop ? '💸 本次實際收費 (現場改價)' : '💸 本次實際收費（唯讀）'}</span>
-                                    <button
+                                    <span className="text-[11px] font-bold text-amber-800">{canEdit ? '💸 本次實際收費 (現場改價)' : '💸 本次實際收費（唯讀）'}</span>
+                                    {canEdit && <button
                                         type="button"
+                                        disabled={isSaving}
                                         onClick={() => setIsCalcOpen(true)}
                                         className="text-[10px] bg-gray-900 text-white px-2 py-1 rounded-md font-bold hover:bg-black transition-colors"
                                     >
                                         🧮 開啟計價小幫手
-                                    </button>
+                                    </button>}
                                 </label>
                                 <input
                                     type="number"
-                                    readOnly={!canManageShop}
+                                    step="1"
+                                    readOnly={!canEdit}
                                     placeholder={`系統總原價: ${systemCalculatedTotal}`}
                                     value={formState.final_price}
                                     onChange={(e) => handleFieldChange('final_price', e.target.value)}
                                     className="w-full p-3 border border-amber-100 bg-amber-50/10 rounded-xl text-base sm:text-sm font-mono font-bold text-amber-900 focus:outline-none focus:border-amber-600 h-[48px]"
                                 />
                             </div>
+
+                            <label className="block">
+                                <span className="block text-[11px] font-bold text-amber-800 mb-1">收款方式</span>
+                                <select
+                                    value={formState.payment_method}
+                                    disabled={!canEdit}
+                                    onChange={(e) => handleFieldChange('payment_method', e.target.value)}
+                                    className="w-full p-3 border border-amber-100 bg-amber-50/10 rounded-xl text-base sm:text-sm font-bold text-amber-900 focus:outline-none focus:border-amber-600 h-[48px]"
+                                >
+                                    <option value="">未選擇</option>
+                                    <option value="CASH">現金</option>
+                                    <option value="TRANSFER">匯款</option>
+                                </select>
+                            </label>
                         </div>
 
                         {/* 多選主造型名稱串接展示 */}
@@ -327,6 +325,7 @@ const AppointmentEditor = ({ appointmentId, canManageShop, onClose, onRefresh })
                                 </label>
                                 <textarea
                                     rows="4"
+                                    readOnly={!canEdit}
                                     value={formState.materials_note}
                                     onChange={(e) => handleFieldChange('materials_note', e.target.value)}
                                     placeholder="例如：使用 Presto 24號底膠 ＋ 罐裝 Ageha 11號亮片..."
@@ -340,6 +339,7 @@ const AppointmentEditor = ({ appointmentId, canManageShop, onClose, onRefresh })
                                 </label>
                                 <input
                                     type="url"
+                                    readOnly={!canEdit}
                                     value={formState.image_url}
                                     onChange={(e) => handleFieldChange('image_url', e.target.value)}
                                     placeholder="https://my-s3-bucket.amazonaws.com/nails/photo.jpg"
@@ -353,12 +353,12 @@ const AppointmentEditor = ({ appointmentId, canManageShop, onClose, onRefresh })
                 {/* 彈窗底部 */}
                 <div className="p-4 bg-gray-50 border-t border-gray-100 flex justify-end space-x-2">
                     <button type="button" onClick={onClose} className="px-4 py-2.5 rounded-xl text-xs font-bold text-gray-400 hover:bg-gray-100">取消</button>
-                    <button type="submit" disabled={!canSave || isSaving || isCalcOpen} className="px-6 py-2.5 rounded-xl text-xs font-bold bg-gray-900 text-white hover:bg-black shadow-md transition-all active:scale-95 disabled:bg-gray-300">
+                    <button type="submit" disabled={!payload || isSaving || isCalcOpen} className="px-6 py-2.5 rounded-xl text-xs font-bold bg-gray-900 text-white hover:bg-black shadow-md transition-all active:scale-95 disabled:bg-gray-300">
                         {isSaving ? '同步至雲端中...' : '確認保存變更'}
                     </button>
                 </div>
 
-                {isCalcOpen && <AppointmentCalculatorModal
+                {canEdit && isCalcOpen && <AppointmentCalculatorModal
                     onClose={() => setIsCalcOpen(false)}
                     appointmentId={appointment.id}
                     onConfirmPrice={handleCalculatorConfirm}
@@ -369,13 +369,13 @@ const AppointmentEditor = ({ appointmentId, canManageShop, onClose, onRefresh })
 
 const AppointmentEditModal = ({ appointment, isOpen, onClose, onRefresh }) => {
     const { user } = useAuth();
-    const { canAccessBackOffice, canManageShop } = getAdminPermissions(user);
+    const { canAccessBackOffice } = getAdminPermissions(user);
     if (!canAccessBackOffice || !isOpen || !appointment) return null;
 
     return (
         <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-[60] flex justify-center items-center p-4 animate-fade-in text-left">
             <div className="absolute inset-0" onClick={onClose} />
-            <AppointmentEditor key={appointment.id} appointmentId={appointment.id} canManageShop={canManageShop} onClose={onClose} onRefresh={onRefresh} />
+            <AppointmentEditor key={appointment.id} appointmentId={appointment.id} user={user} onClose={onClose} onRefresh={onRefresh} />
         </div>
     );
 };

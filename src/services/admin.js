@@ -1,5 +1,5 @@
 // src/services/admin.js
-import http from '../utils/http';
+import http from '../utils/http.js';
 
 /**
  * 業主後台管理核心 API 服務模組
@@ -66,7 +66,7 @@ export const adminService = {
    * @returns {Promise<Object>} 更新後的預約紀錄物件
    */
   updateAppointmentWithRecord: (appointmentId, data) => {
-    return http.put(`admin/appointments-records/${appointmentId}/`, data);
+    return http.patch(`admin/appointments-records/${appointmentId}/`, data);
   },
 
   // =========================================================================

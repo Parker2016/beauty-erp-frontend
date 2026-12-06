@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { getAdminPermissions } from '../src/utils/adminPermissions.js';
+import { getAdminPermissions, getAppointmentEditableFields } from '../src/utils/adminPermissions.js';
+import { buildAppointmentPatch, getAppointmentEditForm } from '../src/utils/appointmentEdit.js';
 import { getApiErrorMessage } from '../src/utils/error.js';
 import {
   addCalendarMonths, formatDateKey, formatTaipeiTime, getCalendarWeek,
   getMillisecondsUntilTaipeiMidnight, getTaipeiDate, isFutureTaipeiDate,
+  serializeTaipeiDateTimeInput,
 } from '../src/utils/taipeiDate.js';
 
 test('店長、已指派員工與訪客使用各自的權限範圍', () => {
@@ -20,6 +22,73 @@ test('店長、已指派員工與訪客使用各自的權限範圍', () => {
     assert.equal(permissions.canAccessBackOffice, false);
     assert.equal(permissions.canManageShop, false);
     assert.equal(permissions.staffProviderId, null);
+  }
+});
+
+const staff = { role: 'STAFF', shop_id: 18, provider_id: 41 };
+const appointment = {
+  id: 73, shop_id: 18, provider_id: 41, status: 'PENDING',
+  start_time: '2030-02-15T05:30:00Z', final_price: 1200, payment_method: null,
+  record: { materials_note: '原色號', image_url: 'https://example.test/nail.jpg' },
+};
+
+test('後台權限依明細的店別與設計師歸屬開放預約欄位', () => {
+  const manager = { role: 'MANAGER', shop_id: 18 };
+  const coworkerAppointment = { ...appointment, provider_id: 42 };
+  const sharedFields = ['status', 'start_time', 'final_price', 'payment_method', 'record'];
+  assert.deepEqual(getAppointmentEditableFields(staff, appointment), sharedFields);
+  assert.deepEqual(getAppointmentEditableFields(staff, coworkerAppointment), []);
+  for (const detail of [appointment, coworkerAppointment]) {
+    assert.deepEqual(getAppointmentEditableFields(manager, detail), [...sharedFields, 'memo', 'service_ids']);
+  }
+  for (const detail of [null, { ...appointment, shop_id: null }, { ...appointment, provider_id: null },
+    { ...appointment, shop_id: 19 }]) {
+    assert.deepEqual(getAppointmentEditableFields(manager, detail), []);
+    assert.deepEqual(getAppointmentEditableFields(staff, detail), []);
+  }
+  assert.deepEqual(getAppointmentEditableFields({ ...staff, provider_id: null }, appointment), []);
+});
+
+test('預約 PATCH 只包含正規化後有變更的欄位，保留 0 與清除的 null', () => {
+  const fields = getAppointmentEditableFields(staff, appointment);
+  const initial = getAppointmentEditForm({ ...appointment, payment_method: 'CASH' });
+  for (const [changes, expected] of [
+    [{ payment_method: 'TRANSFER' }, { payment_method: 'TRANSFER' }],
+    [{ payment_method: '' }, { payment_method: null }],
+    [{ final_price: '0' }, { final_price: 0 }],
+    [{ final_price: '' }, { final_price: null }],
+    [{ status: 'CONFIRMED' }, { status: 'CONFIRMED' }],
+    [{ materials_note: '新色號' }, { record: { materials_note: '新色號' } }],
+    [{ image_url: '' }, { record: { image_url: '' } }],
+    [{}, null],
+    [{ final_price: '1200', materials_note: ' 原色號 ', payment_method: 'CASH' }, null],
+    [{ final_price: '1.5' }, null],
+    [{ start_time: '' }, null],
+  ]) {
+    assert.deepEqual(buildAppointmentPatch(initial, { ...initial, ...changes }, fields), expected);
+  }
+  const deniedFields = getAppointmentEditableFields(staff, { ...appointment, provider_id: 42 });
+  assert.equal(buildAppointmentPatch(initial, { ...initial, status: 'CONFIRMED' }, deniedFields), null);
+  assert.equal(buildAppointmentPatch(initial, { ...initial, memo: '新備註' }, fields), null);
+});
+
+test('預約改期使用台北牆鐘時間，與瀏覽器時區無關', (t) => {
+  const previous = process.env.TZ;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+
+  const fields = getAppointmentEditableFields(staff, appointment);
+  for (const timeZone of ['America/Los_Angeles', 'Asia/Taipei']) {
+    process.env.TZ = timeZone;
+    const form = getAppointmentEditForm(appointment);
+    assert.equal(form.start_time, '2030-02-15T13:30', timeZone);
+    assert.equal(buildAppointmentPatch(form, form, fields), null, timeZone);
+    assert.deepEqual(buildAppointmentPatch(form, { ...form, start_time: '2030-02-16T00:15' }, fields), {
+      start_time: '2030-02-16T00:15:00+08:00',
+    }, timeZone);
+    assert.equal(serializeTaipeiDateTimeInput('2030-02-30T13:30'), null, timeZone);
   }
 });
 
@@ -127,6 +196,22 @@ describe('JWT 請求與工作階段', () => {
   });
 
   const refreshRequests = () => requests.filter(({ config }) => config.url === 'auth/refresh/');
+
+  test('編輯收款方式使用帶 JWT 的單欄 PATCH', async () => {
+    const { adminService } = await import('../src/services/admin.js');
+    const form = getAppointmentEditForm(appointment);
+    const fields = getAppointmentEditableFields(user, appointment);
+    const payload = buildAppointmentPatch(form, { ...form, payment_method: 'CASH' }, fields);
+    const pending = adminService.updateAppointmentWithRecord(appointment.id, payload);
+    assert.equal(requests.length, 1);
+    const [request] = requests;
+    assert.equal(request.config.method, 'patch');
+    assert.equal(request.config.url, 'admin/appointments-records/73/');
+    assert.equal(request.authorization, 'Bearer old-access');
+    assert.deepEqual(JSON.parse(request.config.data), { payment_method: 'CASH' });
+    request.respond({ ...appointment, payment_method: 'CASH' });
+    assert.equal((await pending).payment_method, 'CASH');
+  });
 
   test('公開預約端點與認證端點移除 Authorization，同路徑的管理寫入仍帶 JWT', async () => {
     const anonymous = [
