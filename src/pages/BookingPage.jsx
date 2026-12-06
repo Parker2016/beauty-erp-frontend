@@ -3,7 +3,7 @@ import { useState, useRef } from 'react';
 import { useBookingFlow } from '../hooks/useBookingFlow';
 import { useLiffAuth } from '../hooks/useLiffAuth';
 import { BookingNoticeModal } from '../components/modals/BookingNoticeModal';
-import { addCalendarMonths, formatDateKey, getTaipeiDate } from '../utils/taipeiDate';
+import { addCalendarDays, addCalendarMonths, getTaipeiDate, isFutureTaipeiDate } from '../utils/taipeiDate';
 import BookingContactStep from '../components/booking/BookingContactStep';
 import BookingProviderStep from '../components/booking/BookingProviderStep';
 import BookingServiceStep from '../components/booking/BookingServiceStep';
@@ -17,22 +17,25 @@ const BookingPage = () => {
 
   // 預約注意事項彈窗開關 (預設一進入頁面就彈出)
   const [showNoticeModal, setShowNoticeModal] = useState(true);
-  const [currentMonth, setCurrentMonth] = useState(() => addCalendarMonths(getTaipeiDate(), 0));
+  const [currentMonth, setCurrentMonth] = useState(() => addCalendarMonths(addCalendarDays(getTaipeiDate(), 1), 0));
   const [requestedDate, setRequestedDate] = useState(null);
-  const [selectedStartTime, setSelectedStartTime] = useState('');
+  const [slotSelection, setSlotSelection] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submitLock = useRef(false);
 
   const {
     providers, services, isLoading, isServicesLoading, error, step,
     selectedProvider, selectedServices, selectedAddons,
-    monthStatus, isMonthLoading, monthError, selectedDate,
+    earliestBookingDate, monthStatus, isMonthLoading, monthError, selectedDate,
     availableSlots, isSlotsLoading, slotsError,
     submitCustomerData, selectProvider, toggleService, confirmServicesAndGoToAddons,
     toggleAddon, confirmAddonsAndGoToCalendar, submitBooking, resetFlow, goBack
   } = useBookingFlow({ calendarMonth: currentMonth, requestedDate });
+  const selectedStartTime = slotSelection?.date === selectedDate ? slotSelection.startTime : '';
   const selectedSlot = availableSlots.find(slot => slot.start_time === selectedStartTime);
   const canSubmit = Boolean(selectedSlot && !isSubmitting);
+  const hasExpiredSlot = step === 5 && slotSelection && slotSelection.date < earliestBookingDate;
+  const bookingError = hasExpiredSlot ? '已過午夜 12:00，當日預約請直接傳送訊息給我們' : error;
 
   // 步驟 1：本地客戶表單暫存狀態
   const [localForm, setLocalForm] = useState({
@@ -60,8 +63,15 @@ const BookingPage = () => {
   };
 
   const selectDate = (date) => {
+    if (date && !isFutureTaipeiDate(date)) return;
     setRequestedDate(date);
-    setSelectedStartTime('');
+    setSlotSelection(null);
+  };
+
+  const selectSlot = (startTime) => {
+    if (selectedDate && isFutureTaipeiDate(selectedDate)) {
+      setSlotSelection({ date: selectedDate, startTime });
+    }
   };
 
   const navigateMonth = (direction) => {
@@ -70,9 +80,8 @@ const BookingPage = () => {
   };
 
   const focusToday = () => {
-    const today = getTaipeiDate();
-    setCurrentMonth(addCalendarMonths(today, 0));
-    selectDate(formatDateKey(today));
+    setCurrentMonth(addCalendarMonths(getTaipeiDate(), 0));
+    selectDate(null);
   };
 
   const openCalendarStep = () => {
@@ -94,7 +103,7 @@ const BookingPage = () => {
   };
 
   const handleResetFlow = () => {
-    setCurrentMonth(addCalendarMonths(getTaipeiDate(), 0));
+    setCurrentMonth(addCalendarMonths(addCalendarDays(getTaipeiDate(), 1), 0));
     selectDate(null);
     resetFlow();
   };
@@ -149,9 +158,9 @@ const BookingPage = () => {
         <span className="absolute right-5 text-[10px] font-mono bg-gray-100 text-gray-400 px-2 py-0.5 rounded-full">Step {step}/6</span>
       </header>
 
-      {error && step < 6 && (
-        <div className="m-4 p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold leading-relaxed border border-red-100/60 animate-shake">
-          {error}
+      {bookingError && step < 6 && (
+        <div role="alert" className="m-4 p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold leading-relaxed border border-red-100/60 animate-shake">
+          {bookingError}
         </div>
       )}
 
@@ -183,6 +192,7 @@ const BookingPage = () => {
         {step === 5 && selectedServices.length > 0 && (
           <BookingCalendarStep
             currentMonth={currentMonth}
+            earliestBookingDate={earliestBookingDate}
             monthStatus={monthStatus}
             isMonthLoading={isMonthLoading}
             monthError={monthError}
@@ -195,7 +205,7 @@ const BookingPage = () => {
             onNavigateMonth={navigateMonth}
             onToday={focusToday}
             onSelectDate={selectDate}
-            onSelectSlot={setSelectedStartTime}
+            onSelectSlot={selectSlot}
           />
         )}
         {step === 6 && <BookingConfirmationStep onReset={handleResetFlow} />}

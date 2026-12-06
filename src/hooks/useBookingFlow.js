@@ -2,6 +2,9 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { bookingService } from '../services/booking';
 import { getApiErrorMessage } from '../utils/error';
+import {
+  formatDateKey, getMillisecondsUntilTaipeiMidnight, getTaipeiDate, getTaipeiTomorrowKey, isFutureTaipeiDate
+} from '../utils/taipeiDate';
 
 const emptyStatus = {};
 const emptySlots = [];
@@ -15,6 +18,7 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
   const [error, setError] = useState(null);
   const [monthResult, setMonthResult] = useState(null);
   const [dayResult, setDayResult] = useState(null);
+  const [earliestBookingDate, setEarliestBookingDate] = useState(getTaipeiTomorrowKey);
   const servicesRequest = useRef(null);
 
   const [step, setStep] = useState(1);
@@ -41,6 +45,23 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
 
   useEffect(() => () => servicesRequest.current?.abort(), []);
 
+  useEffect(() => {
+    let midnightTimer;
+    const refreshBookingDate = () => {
+      clearTimeout(midnightTimer);
+      const now = new Date();
+      setEarliestBookingDate(getTaipeiTomorrowKey(now));
+      midnightTimer = setTimeout(refreshBookingDate, getMillisecondsUntilTaipeiMidnight(now));
+    };
+
+    midnightTimer = setTimeout(refreshBookingDate, 0);
+    document.addEventListener('visibilitychange', refreshBookingDate);
+    return () => {
+      clearTimeout(midnightTimer);
+      document.removeEventListener('visibilitychange', refreshBookingDate);
+    };
+  }, []);
+
   const providerId = selectedProvider?.id;
   const year = calendarMonth.getFullYear();
   const month = calendarMonth.getMonth() + 1;
@@ -60,7 +81,10 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
       try {
         const data = await bookingService.getMonthAvailability(providerId, year, month, serviceIds, addonIds, controller.signal);
         if (!data?.month_status || typeof data.month_status !== 'object') throw new Error('月空檔格式錯誤。');
-        if (!controller.signal.aborted) setMonthResult({ query: monthQuery, data });
+        if (!controller.signal.aborted) {
+          setEarliestBookingDate(getTaipeiTomorrowKey());
+          setMonthResult({ query: monthQuery, data });
+        }
       } catch (err) {
         if (!controller.signal.aborted) {
           setMonthResult({ query: monthQuery, error: getApiErrorMessage(err, '無法載入整月空檔，請稍後再試。') });
@@ -72,8 +96,14 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
   }, [monthQuery]);
 
   const currentMonthResult = monthResult?.query === monthQuery ? monthResult : null;
-  const monthStatus = currentMonthResult?.data?.month_status ?? emptyStatus;
-  const candidateDate = requestedDate ?? currentMonthResult?.data?.first_available_date;
+  const rawMonthStatus = currentMonthResult?.data?.month_status ?? emptyStatus;
+  const monthStatus = useMemo(() => Object.fromEntries(
+    Object.entries(rawMonthStatus).filter(([date]) => date >= earliestBookingDate)
+  ), [rawMonthStatus, earliestBookingDate]);
+
+  const candidateDate = requestedDate && requestedDate >= earliestBookingDate
+    ? requestedDate
+    : Object.keys(monthStatus).sort().find(date => monthStatus[date] === 'AVAILABLE');
   const selectedDate = monthStatus[candidateDate] === 'AVAILABLE' ? candidateDate : null;
   const dayQuery = useMemo(() => monthQuery && selectedDate ? { monthQuery, date: selectedDate } : null, [monthQuery, selectedDate]);
 
@@ -85,7 +115,8 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
       try {
         const data = await bookingService.getAvailableSlots(providerId, serviceIds, dayQuery.date, addonIds, controller.signal);
         const slots = data.filter(slot => typeof slot?.start_time === 'string'
-          && /(?:Z|[+-]\d{2}:\d{2})$/i.test(slot.start_time) && Number.isFinite(Date.parse(slot.start_time)));
+          && /(?:Z|[+-]\d{2}:\d{2})$/i.test(slot.start_time) && Number.isFinite(Date.parse(slot.start_time))
+          && formatDateKey(getTaipeiDate(new Date(slot.start_time))) >= dayQuery.date);
         if (!controller.signal.aborted) setDayResult({ query: dayQuery, slots });
       } catch (err) {
         if (!controller.signal.aborted) {
@@ -162,12 +193,18 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
   };
 
   const submitBooking = async (startTime, liffUser) => {
+    if (!selectedDate || !availableSlots.some(slot => slot.start_time === startTime)) return false;
+    const now = new Date();
+    if (!isFutureTaipeiDate(selectedDate, now)) {
+      setEarliestBookingDate(getTaipeiTomorrowKey(now));
+      return false;
+    }
+
     const lineUid = typeof liffUser?.lineUid === 'string' ? liffUser.lineUid.trim() : '';
     if (!liffUser?.isLoggedIn || !lineUid) {
       setError('無法確認 LINE 身分，請重新整理頁面並登入 LINE 後再送出預約。');
       return false;
     }
-    if (!availableSlots.some(slot => slot.start_time === startTime)) return false;
 
     setError(null);
     try {
@@ -223,6 +260,7 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
     selectedProvider,
     selectedServices,
     selectedAddons,
+    earliestBookingDate,
     monthStatus,
     isMonthLoading: Boolean(monthQuery && !currentMonthResult),
     monthError: currentMonthResult?.error,

@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { formatDateKey, formatTaipeiTime } from '../../utils/taipeiDate';
 
 export default function BookingCalendarStep({
-  currentMonth, monthStatus, isMonthLoading, monthError,
+  currentMonth, earliestBookingDate, monthStatus, isMonthLoading, monthError,
   selectedDate, availableSlots, isSlotsLoading, slotsError, selectedStartTime, isSubmitting,
   onNavigateMonth, onToday, onSelectDate, onSelectSlot
 }) {
@@ -68,10 +68,8 @@ export default function BookingCalendarStep({
 
             const dateStr = formatDateKey(dateObj);
             const status = monthStatus[dateStr];
-            const active = dateStr === selectedDate;
-
-            // 判斷是否可點擊 (只有 AVAILABLE 才可以點擊)
-            const isAvailable = status === 'AVAILABLE';
+            const isAvailable = dateStr >= earliestBookingDate && status === 'AVAILABLE';
+            const active = isAvailable && dateStr === selectedDate;
 
             return (
               <div key={i} className="flex flex-col items-center justify-center">
@@ -141,6 +139,9 @@ export default function BookingCalendarStep({
           )}
         </div>
       )}
+      <p className="mt-4 rounded-xl border border-[#eee8df] bg-[#f4f1eb] px-4 py-3 text-xs font-bold text-[#746044]">
+        當日預約請直接傳送訊息給我們
+      </p>
     </div>
   );
 }

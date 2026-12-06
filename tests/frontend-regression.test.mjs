@@ -4,7 +4,8 @@ import { setImmediate } from 'node:timers/promises';
 import { getAdminPermissions } from '../src/utils/adminPermissions.js';
 import { getApiErrorMessage } from '../src/utils/error.js';
 import {
-  addCalendarMonths, formatDateKey, formatTaipeiTime, getCalendarWeek, getTaipeiDate,
+  addCalendarMonths, formatDateKey, formatTaipeiTime, getCalendarWeek,
+  getMillisecondsUntilTaipeiMidnight, getTaipeiDate, isFutureTaipeiDate,
 } from '../src/utils/taipeiDate.js';
 
 test('店長、已指派員工與訪客使用各自的權限範圍', () => {
@@ -52,6 +53,29 @@ test('台北凌晨的週界與月底切月不受瀏覽器時區影響', (t) => {
     assert.equal(formatTaipeiTime('2026-02-01T16:30:00Z'), '00:30', timeZone);
     assert.equal(formatDateKey(addCalendarMonths(new Date(2026, 0, 31), 1)), '2026-02-01', timeZone);
     assert.equal(formatDateKey(addCalendarMonths(new Date(2026, 11, 31), 1)), '2027-01-01', timeZone);
+  }
+});
+
+test('台北 23:59 能預約隔日，00:00 起該日立即失效', (t) => {
+  const previous = process.env.TZ;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+
+  const sameDay = '2026-12-31';
+  const selectedDate = '2027-01-01';
+  const nextDate = '2027-01-02';
+  const beforeMidnight = new Date('2026-12-31T15:59:59.999Z');
+  const midnight = new Date('2026-12-31T16:00:00.000Z');
+
+  for (const timeZone of ['Asia/Taipei', 'America/Los_Angeles']) {
+    process.env.TZ = timeZone;
+    const dates = [sameDay, selectedDate, nextDate];
+    assert.deepEqual(dates.filter(date => isFutureTaipeiDate(date, beforeMidnight)), [selectedDate, nextDate], timeZone);
+    assert.deepEqual(dates.filter(date => isFutureTaipeiDate(date, midnight)), [nextDate], timeZone);
+    assert.equal(getMillisecondsUntilTaipeiMidnight(beforeMidnight), 1, timeZone);
+    assert.equal(getMillisecondsUntilTaipeiMidnight(midnight), 86_400_000, timeZone);
   }
 });
 

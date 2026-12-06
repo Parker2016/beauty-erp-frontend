@@ -22,6 +22,15 @@ export const formatTaipeiTime = (timestamp) => taipeiTime.format(new Date(timest
 export const addCalendarDays = (date, days) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
 export const addCalendarMonths = (date, months) => new Date(date.getFullYear(), date.getMonth() + months, 1);
 
+export const getTaipeiTomorrowKey = (instant) => formatDateKey(addCalendarDays(getTaipeiDate(instant), 1));
+export const isFutureTaipeiDate = (dateKey, instant) => dateKey >= getTaipeiTomorrowKey(instant);
+
+export const getMillisecondsUntilTaipeiMidnight = (instant = new Date()) => {
+  const [hour, minute] = taipeiTime.format(instant).split(':').map(Number);
+  const remainingMinutes = (24 - hour) * 60 - minute;
+  return remainingMinutes * 60_000 - instant.getUTCSeconds() * 1000 - instant.getUTCMilliseconds();
+};
+
 export const getCalendarWeek = (date) => {
   const monday = addCalendarDays(date, -((date.getDay() + 6) % 7));
   return Array.from({ length: 7 }, (_, index) => addCalendarDays(monday, index));
