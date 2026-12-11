@@ -282,6 +282,131 @@ describe('JWT 請求與工作階段', () => {
 
   const refreshRequests = () => requests.filter(({ config }) => config.url === 'auth/refresh/');
 
+  const mockDownload = (t) => {
+    const calls = [];
+    const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        createElement: tag => {
+          assert.equal(tag, 'a');
+          return {
+            click() { calls.push(['click', this.download, this.href]); },
+            remove() { calls.push(['remove', this.href]); },
+          };
+        },
+        body: { append: link => calls.push(['append', link.href]) },
+      },
+    });
+    t.mock.method(URL, 'createObjectURL', blob => {
+      calls.push(['create', blob]);
+      return 'blob:appointment-export';
+    });
+    t.mock.method(URL, 'revokeObjectURL', url => calls.push(['revoke', url]));
+    t.after(() => {
+      if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
+      else delete globalThis.document;
+    });
+    return calls;
+  };
+
+  test('匯出沿用週月篩選與 JWT，使用區間檔名並立即釋放 Object URL', async (t) => {
+    const { adminService } = await import('../src/services/admin.js');
+    const calls = mockDownload(t);
+    const day = getTaipeiDate(new Date('2026-11-29T16:00:00Z'));
+    for (const [mode, options, expected] of [
+      ['month', { provider_id: 'all' }, { start_date: '2026-11-01', end_date: '2026-11-30', file_format: 'xlsx' }],
+      ['week', { provider_id: '41', file_format: 'csv' }, {
+        start_date: '2026-11-30', end_date: '2026-12-06', provider_id: '41', file_format: 'csv',
+      }],
+    ]) {
+      const { startDate, endDate } = getDashboardDateRange(mode, day, getCalendarWeek(day));
+      const params = { start_date: startDate, end_date: endDate, ...options };
+      const pending = adminService.exportAppointments(params);
+      params.end_date = '2027-01-01';
+      assert.equal(requests.length, 1);
+      const request = requests.shift();
+      assert.equal(request.config.method, 'get');
+      assert.equal(request.config.url, 'admin/appointments/export/');
+      assert.equal(request.config.responseType, 'blob');
+      assert.deepEqual(request.config.params, expected);
+      assert.equal(request.authorization, 'Bearer old-access');
+
+      const blob = new Blob(['檔案']);
+      request.respond(blob);
+      await pending;
+      const url = 'blob:appointment-export';
+      assert.deepEqual(calls.splice(0), [
+        ['create', blob], ['append', url],
+        ['click', `預約總表_${startDate}_${endDate}.${expected.file_format}`, url],
+        ['remove', url], ['revoke', url],
+      ]);
+    }
+  });
+
+  test('重複點擊匯出共用同一下載，刷新 JWT 後仍以 Blob 重試', async (t) => {
+    const { adminService } = await import('../src/services/admin.js');
+    const calls = mockDownload(t);
+    const params = { start_date: '2026-12-01', end_date: '2026-12-31', provider_id: '41' };
+    const pending = adminService.exportAppointments(params);
+    assert.equal(adminService.exportAppointments({ ...params, file_format: 'csv' }), pending);
+    assert.equal(requests.length, 1);
+
+    requests[0].reject(401, new Blob(['{"detail":"token expired"}'], { type: 'application/json' }));
+    await setImmediate();
+    assert.equal(refreshRequests().length, 1);
+    refreshRequests()[0].respond({ access: 'new-access' });
+    await setImmediate();
+    assert.equal(requests.length, 3);
+    assert.equal(requests[2].authorization, 'Bearer new-access');
+    assert.equal(requests[2].config.responseType, 'blob');
+    assert.deepEqual(requests[2].config.params, requests[0].config.params);
+    requests[2].respond(new Blob(['Excel']));
+    await pending;
+    assert.deepEqual(calls.filter(([action]) => action === 'click').map(([, filename]) => filename), [
+      '預約總表_2026-12-01_2026-12-31.xlsx',
+    ]);
+  });
+
+  test('匯出解析 JSON 錯誤 Blob，失敗後可改用 CSV 重試', async (t) => {
+    const { adminService } = await import('../src/services/admin.js');
+    const calls = mockDownload(t);
+    const params = { start_date: '2026-12-01', end_date: '2026-12-31' };
+    const pending = adminService.exportAppointments(params);
+    const message = '預約 #42 的「顧客備註」超過 Excel 單格字數上限，請改用 CSV 匯出。';
+    requests[0].reject(400, new Blob([JSON.stringify({ error: message })], { type: 'application/json; charset=utf-8' }));
+    await assert.rejects(pending, error => getApiErrorMessage(error, '匯出失敗') === message);
+    assert.deepEqual(calls, []);
+
+    const retry = adminService.exportAppointments({ ...params, file_format: 'csv' });
+    assert.equal(requests.length, 2);
+    requests[1].respond(new Blob(['CSV'], { type: 'text/csv' }));
+    await retry;
+    assert.equal(calls.at(-1)[0], 'revoke');
+  });
+
+  test('切換帳號後捨棄先前的下載，且舊回應不解除新帳號的匯出鎖', async (t) => {
+    const { adminService } = await import('../src/services/admin.js');
+    const calls = mockDownload(t);
+    const params = { start_date: '2026-12-01', end_date: '2026-12-31', provider_id: '41' };
+    const previous = adminService.exportAppointments(params);
+    session.startSession({ user: { ...user, id: 6, provider_id: 42 }, access: 'other-access', refresh: 'other-refresh' });
+    const nextParams = { ...params, provider_id: '42', file_format: 'csv' };
+    const current = adminService.exportAppointments(nextParams);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].authorization, 'Bearer other-access');
+
+    requests[0].respond(new Blob(['前一個帳號的檔案']));
+    await previous;
+    assert.deepEqual(calls, []);
+    assert.equal(adminService.exportAppointments(nextParams), current);
+    const blob = new Blob(['目前帳號的檔案']);
+    requests[1].respond(blob);
+    await current;
+    assert.deepEqual(calls[0], ['create', blob]);
+    assert.equal(calls.filter(([action]) => action === 'click').length, 1);
+  });
+
   test('查詢、批次寫入與刪除班表使用本人範圍和既有 API 契約', async () => {
     const { adminService } = await import('../src/services/admin.js');
     const { providerId } = getShiftPermissions(user, 'all');
