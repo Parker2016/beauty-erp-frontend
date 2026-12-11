@@ -1,3 +1,5 @@
+import { groupServiceItems } from '../../utils/bookingServices';
+
 const serviceGroups = [
   { category: 'HAND', title: '手部美甲' },
   { category: 'FOOT', title: '足部美甲' },
@@ -6,7 +8,7 @@ const serviceGroups = [
 ];
 
 export default function BookingServiceStep({ selectedProvider, services, selectedServices, onToggle, onContinue }) {
-  const mainServices = services.filter(service => !service.is_addon);
+  const servicesByGroup = groupServiceItems(services);
 
   return (
     <div className="space-y-6 animate-fade-in-up">
@@ -19,8 +21,8 @@ export default function BookingServiceStep({ selectedProvider, services, selecte
       </div>
 
       {serviceGroups.map(({ category, title }) => {
-        const groupServices = mainServices.filter(service => service.category === category);
-        if (groupServices.length === 0) return null;
+        const groupServices = servicesByGroup.get(category);
+        if (!groupServices?.length) return null;
         const selectedService = selectedServices.find(service => service.category === category);
 
         return (

@@ -4,8 +4,9 @@ import { setImmediate } from 'node:timers/promises';
 import { getDashboardDateRange, getDashboardPeriodMetrics } from '../src/utils/adminDashboard.js';
 import { getAdminPermissions, getAppointmentEditableFields, getShiftPermissions } from '../src/utils/adminPermissions.js';
 import { buildAppointmentPatch, getAppointmentEditForm } from '../src/utils/appointmentEdit.js';
-import { toggleBookingService } from '../src/utils/bookingServices.js';
+import { groupServiceItems, toggleBookingService } from '../src/utils/bookingServices.js';
 import { getApiErrorMessage } from '../src/utils/error.js';
+import { buildServiceReorderItems, getServiceMoveBounds, getServiceSections, startServiceReorder } from '../src/utils/serviceOrdering.js';
 import {
   addCalendarMonths, formatDateKey, formatTaipeiTime, getCalendarWeek,
   getMillisecondsUntilTaipeiMidnight, getTaipeiDate, isFutureTaipeiDate,
@@ -31,6 +32,113 @@ test('再點已選服務只取消該項，保留其他分類', () => {
   const remaining = toggleBookingService([handService, footService], { ...handService });
   assert.deepEqual(remaining, [footService]);
   assert.deepEqual(toggleBookingService(remaining, footService), []);
+});
+
+test('同分類排序都是零時，上下移均會重編且只送出該分類的變更', () => {
+  const first = { id: 1, category: 'HAND', sort_order: 0 };
+  const second = { id: 3, category: 'HAND', sort_order: 0 };
+  const third = { id: 5, category: 'HAND', sort_order: 0 };
+  const foot = { id: 2, category: 'FOOT', sort_order: 0 };
+  const ear = { id: 4, category: 'EAR', sort_order: 0 };
+  const rows = [first, foot, second, ear, third];
+  const groups = groupServiceItems(rows);
+  const hand = groups.get('HAND');
+  const expected = [{ id: 3, sort_order: 1 }, { id: 1, sort_order: 2 }, { id: 5, sort_order: 3 }];
+
+  assert.deepEqual(buildServiceReorderItems(hand, first.id, 1), expected);
+  assert.deepEqual(buildServiceReorderItems(hand, second.id, -1), expected);
+  assert.deepEqual(hand, [first, second, third]);
+  assert.deepEqual(groups.get('FOOT'), [foot]);
+  assert.deepEqual(groups.get('EAR'), [ear]);
+  assert.ok(rows.every(service => service.sort_order === 0));
+
+  const numbered = hand.map((service, index) => ({ ...service, sort_order: index + 1 }));
+  assert.deepEqual(buildServiceReorderItems(numbered, second.id, -1), expected.slice(0, 2));
+});
+
+test('同分類的首尾限制也適用於兩種標記的加購', () => {
+  const addOnFlag = { id: 7, category: 'HAND', is_addon: true, sort_order: 0 };
+  const addOnCategory = { id: 8, category: 'ADDON', is_addon: false, sort_order: 0 };
+  const groups = groupServiceItems([handService, addOnFlag, footService, addOnCategory]);
+  const addons = groups.get('ADDON');
+  assert.deepEqual(addons, [addOnFlag, addOnCategory]);
+  assert.deepEqual(getServiceMoveBounds(addons, 7), { canMoveUp: false, canMoveDown: true });
+  assert.deepEqual(getServiceMoveBounds(addons, 8), { canMoveUp: true, canMoveDown: false });
+  assert.deepEqual(getServiceMoveBounds(groups.get('HAND'), 1), { canMoveUp: false, canMoveDown: false });
+  assert.deepEqual(buildServiceReorderItems(addons, 7, -1), []);
+  assert.deepEqual(buildServiceReorderItems(addons, 8, 1), []);
+  assert.deepEqual(buildServiceReorderItems(addons, 8, -1), [{ id: 8, sort_order: 1 }, { id: 7, sort_order: 2 }]);
+});
+
+test('顧客預約主服務及加購分組保留後端的排序與同分順序', () => {
+  const rows = [
+    { id: 11, name: 'Z 款', category: 'HAND', sort_order: 0 },
+    { id: 12, name: 'Z 加購', category: 'ADDON', sort_order: 0 },
+    { id: 2, name: '足部 Z', category: 'FOOT', sort_order: 1 },
+    { id: 3, name: 'Z 卸甲', category: 'PURE_REMOVAL', sort_order: 1 },
+    { id: 4, name: '采耳 Z', category: 'EAR', sort_order: 1 },
+    { id: 5, name: 'A 款', category: 'HAND', sort_order: 1 },
+    { id: 6, name: 'B 款', category: 'HAND', sort_order: 1 },
+    { id: 1, name: 'A 加購', category: 'HAND', is_addon: true, sort_order: 2 },
+    { id: 13, name: '足部 A', category: 'FOOT', sort_order: 2 },
+    { id: 14, name: 'A 卸甲', category: 'PURE_REMOVAL', sort_order: 2 },
+    { id: 15, name: '采耳 A', category: 'EAR', sort_order: 2 },
+  ];
+  const groups = groupServiceItems(rows);
+  for (const [category, ids] of [
+    ['HAND', [11, 5, 6]], ['FOOT', [2, 13]], ['PURE_REMOVAL', [3, 14]], ['EAR', [4, 15]], ['ADDON', [12, 1]],
+  ]) {
+    assert.deepEqual(groups.get(category).map(service => service.id), ids);
+  }
+});
+
+test('服務管理區塊按固定分類順序呈現並將未知分類放在最後', () => {
+  const rows = [
+    { id: 1, category: 'NEW_GROUP', sort_order: 0 },
+    { id: 2, category: 'FOOT', sort_order: 0 },
+    { id: 3, category: 'EAR', sort_order: 0 },
+    { id: 4, category: 'PURE_REMOVAL', sort_order: 0 },
+    { id: 5, category: 'HAND', is_addon: true, sort_order: 0 },
+    { id: 6, category: 'HAND', sort_order: 0 },
+    { id: 7, category: 'NEW_GROUP', sort_order: 0 },
+    { id: 8, category: 'ANOTHER_GROUP', sort_order: 0 },
+    { id: 9, category: 'ADDON', sort_order: 0 },
+    { id: 10, category: 'HAND', sort_order: 0 },
+    { id: 4_000, category: 'HAND', sort_order: 0 },
+    { id: 12, category: 'HAND', sort_order: 1 },
+  ];
+  const sections = getServiceSections(groupServiceItems(rows));
+  assert.deepEqual(sections.map(({ category, title, items }) => [category, title, items.map(item => item.id)]), [
+    ['HAND', '手部美甲', [6, 10, 4_000, 12]],
+    ['FOOT', '足部美甲', [2]],
+    ['PURE_REMOVAL', '純保養／純卸甲', [4]],
+    ['EAR', '采耳', [3]],
+    ['ADDON', '加購項目', [5, 9]],
+    ['NEW_GROUP', '其他分類（NEW_GROUP）', [1, 7]],
+    ['ANOTHER_GROUP', '其他分類（ANOTHER_GROUP）', [8]],
+  ]);
+  assert.deepEqual(getServiceSections(new Map()), []);
+});
+
+test('依分類渲染後只移動畫面上相鄰的項目，區塊首尾不可越界', () => {
+  const rows = [
+    { id: 1, category: 'HAND', sort_order: 0 },
+    { id: 2, category: 'FOOT', sort_order: 0 },
+    { id: 3, category: 'HAND', sort_order: 0 },
+    { id: 4, category: 'FOOT', sort_order: 0 },
+    { id: 5, category: 'HAND', sort_order: 0 },
+  ];
+  const [hand, foot] = getServiceSections(groupServiceItems(rows));
+  for (const { items } of [hand, foot]) {
+    assert.deepEqual(getServiceMoveBounds(items, items[0].id), { canMoveUp: false, canMoveDown: true });
+    assert.deepEqual(getServiceMoveBounds(items, items.at(-1).id), { canMoveUp: true, canMoveDown: false });
+    assert.deepEqual(buildServiceReorderItems(items, items[0].id, -1), []);
+    assert.deepEqual(buildServiceReorderItems(items, items.at(-1).id, 1), []);
+  }
+  assert.deepEqual(buildServiceReorderItems(hand.items, 3, 1), [
+    { id: 1, sort_order: 1 }, { id: 5, sort_order: 2 }, { id: 3, sort_order: 3 },
+  ]);
+  assert.deepEqual(foot.items.map(item => item.id), [2, 4]);
 });
 
 test('店長、已指派員工與訪客使用各自的權限範圍', () => {
@@ -281,6 +389,45 @@ describe('JWT 請求與工作階段', () => {
   });
 
   const refreshRequests = () => requests.filter(({ config }) => config.url === 'auth/refresh/');
+
+  test('批次排序防連點，寫入失敗保留原列表，成功才重新查詢', async () => {
+    const { adminService } = await import('../src/services/admin.js');
+    const original = [{ ...handService, sort_order: 0 }, { ...anotherHandService, sort_order: 0 }];
+    const items = buildServiceReorderItems(original, anotherHandService.id, -1);
+    const lock = { current: false };
+    const start = () => startServiceReorder(items, lock, adminService.reorderServices, adminService.getServices);
+    let displayed = original;
+    const showServices = (services) => { displayed = services; };
+
+    const failed = start().then(showServices);
+    assert.equal(start(), null);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].config.method, 'post');
+    assert.equal(requests[0].config.url, 'admin/services/reorder/');
+    assert.equal(requests[0].authorization, 'Bearer old-access');
+    assert.deepEqual(JSON.parse(requests[0].config.data), { items: [
+      { id: anotherHandService.id, sort_order: 1 }, { id: handService.id, sort_order: 2 },
+    ] });
+    const message = '無法更新排序';
+    requests[0].reject(400, { error: message });
+    await assert.rejects(failed, error => getApiErrorMessage(error, '排序失敗') === message);
+    assert.equal(displayed, original);
+    assert.equal(requests.length, 1);
+    assert.equal(lock.current, false);
+
+    const saved = start().then(showServices);
+    requests[1].respond({ items });
+    await setImmediate();
+    assert.equal(requests[2].config.method, 'get');
+    assert.equal(requests[2].config.url, 'admin/services/');
+    assert.equal(start(), null);
+    assert.equal(displayed, original);
+    const fresh = [{ ...anotherHandService, sort_order: 1 }, { ...handService, sort_order: 2 }];
+    requests[2].respond(fresh);
+    await saved;
+    assert.deepEqual(displayed, fresh);
+    assert.equal(lock.current, false);
+  });
 
   const mockDownload = (t) => {
     const calls = [];

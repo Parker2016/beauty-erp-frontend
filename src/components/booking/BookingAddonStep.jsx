@@ -1,5 +1,7 @@
+import { groupServiceItems } from '../../utils/bookingServices';
+
 export default function BookingAddonStep({ services, selectedAddons, onToggle, onContinue }) {
-  const addonServices = services.filter(service => service.is_addon || service.category === 'ADDON');
+  const addonServices = groupServiceItems(services).get('ADDON') ?? [];
 
   return (
     <div className="space-y-4 animate-fade-in-up">
