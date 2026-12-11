@@ -11,6 +11,19 @@ export const getAdminPermissions = (user) => {
   };
 };
 
+export const getShiftPermissions = (user, managerProviderId = 'all') => {
+  const { shopId, canAccessBackOffice, canManageShop, staffProviderId } = getAdminPermissions(user);
+  const providerId = canManageShop ? managerProviderId : staffProviderId;
+
+  return {
+    shopId,
+    providerId,
+    canAccessShifts: canAccessBackOffice,
+    canSwitchProvider: canManageShop,
+    canWriteShifts: Boolean(providerId && providerId !== 'all')
+  };
+};
+
 const staffAppointmentFields = Object.freeze(['status', 'start_time', 'final_price', 'payment_method', 'record']);
 const managerAppointmentFields = Object.freeze([...staffAppointmentFields, 'memo', 'service_ids']);
 const noAppointmentFields = Object.freeze([]);

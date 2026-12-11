@@ -181,4 +181,8 @@ export const adminService = {
   batchSaveShifts: (payload) => {
     return http.post('admin/shifts/batch/', payload);
   },
+
+  deleteShift: (shiftId) => {
+    return http.delete(`admin/shifts/${shiftId}/`);
+  },
 };

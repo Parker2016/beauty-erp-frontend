@@ -1,11 +1,14 @@
 // src/components/modals/SingleDayShiftModal.jsx
 import { useState } from 'react';
 
-const SingleDayShiftModal = ({ onClose, providerId, dateStr, initialShiftData, onSave, saving, onSuccess }) => {
+const SingleDayShiftModal = ({ onClose, dateStr, initialShiftData, onSave, onDelete, saving }) => {
     const [isOff, setIsOff] = useState(initialShiftData?.is_off ?? false);
     const [startTime, setStartTime] = useState(initialShiftData?.start_time?.slice(0, 5) || '11:30');
     const [endTime, setEndTime] = useState(initialShiftData?.end_time?.slice(0, 5) || '20:00');
     const [breakTimes, setBreakTimes] = useState(initialShiftData?.break_times ?? []);
+    const [confirmingDelete, setConfirmingDelete] = useState(false);
+    const [error, setError] = useState(null);
+    const hasShift = Boolean(initialShiftData?.id);
 
     // 新增一個休息時段欄位
     const handleAddBreakTime = () => {
@@ -24,26 +27,33 @@ const SingleDayShiftModal = ({ onClose, providerId, dateStr, initialShiftData, o
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        if (saving) return;
-        const success = await onSave(providerId, dateStr, {
+        if (saving || confirmingDelete) return;
+        setError(null);
+        const result = await onSave(dateStr, {
             is_off: isOff,
             start_time: isOff ? null : startTime,
             end_time: isOff ? null : endTime,
             break_times: isOff ? [] : breakTimes
         });
 
-        if (success) {
-            onSuccess();
-            onClose();
-        }
+        if (result.success) onClose();
+        else if (result.error) setError(result.error);
+    };
+
+    const handleDelete = async () => {
+        if (saving || !hasShift || !confirmingDelete) return;
+        setError(null);
+        const result = await onDelete(initialShiftData);
+        if (result.success) onClose();
+        else if (result.error) setError(result.error);
     };
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
-            <div className="bg-white rounded-2xl w-full max-w-md p-6 shadow-xl text-left animate-in fade-in zoom-in duration-200">
+            <div className="bg-white rounded-2xl w-full max-w-md max-h-[90vh] overflow-y-auto p-6 shadow-xl text-left animate-in fade-in zoom-in duration-200">
                 <div className="flex justify-between items-center mb-4">
                     <div>
-                        <h3 className="text-lg font-black text-gray-900">✏️ 調整單日班表</h3>
+                        <h3 className="text-lg font-black text-gray-900">{hasShift ? '編輯單日班表' : '新增單日班表'}</h3>
                         <p className="text-xs text-gray-400 mt-0.5">日期：<span className="font-bold text-gray-700">{dateStr}</span></p>
                     </div>
                     <button type="button" onClick={onClose} disabled={saving} className="text-gray-400 hover:text-gray-600 font-bold text-lg">✕</button>
@@ -149,23 +159,40 @@ const SingleDayShiftModal = ({ onClose, providerId, dateStr, initialShiftData, o
                         </>
                     )}
 
-                    {/* 按鈕群 */}
-                    <div className="flex space-x-2 pt-4 border-t border-gray-100">
+                    {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-xs font-bold text-red-700">{error}</p>}
+
+                    <div className="flex flex-wrap gap-2 pt-4 border-t border-gray-100">
+                        {hasShift && !confirmingDelete && <button
+                            type="button"
+                            onClick={() => setConfirmingDelete(true)}
+                            disabled={saving}
+                            className="px-3 py-2.5 text-xs font-bold text-red-700 hover:bg-red-50 rounded-xl disabled:opacity-50"
+                        >
+                            刪除班表
+                        </button>}
+                        {confirmingDelete && <p className="basis-full text-xs font-bold text-red-700">確定要刪除 {dateStr} 的班表？</p>}
                         <button 
                             type="button" 
-                            onClick={onClose}
+                            onClick={confirmingDelete ? () => setConfirmingDelete(false) : onClose}
                             disabled={saving}
                             className="flex-1 py-2.5 bg-gray-100 text-gray-600 text-xs font-bold rounded-xl hover:bg-gray-200 transition-colors"
                         >
-                            取消
+                            {confirmingDelete ? '返回編輯' : '取消'}
                         </button>
-                        <button 
+                        {confirmingDelete ? <button
+                            type="button"
+                            onClick={handleDelete}
+                            disabled={saving}
+                            className="flex-1 py-2.5 bg-red-700 text-white text-xs font-bold rounded-xl hover:bg-red-800 disabled:bg-gray-400"
+                        >
+                            {saving ? '刪除中...' : '確認刪除'}
+                        </button> : <button
                             type="submit" 
                             disabled={saving}
                             className="flex-1 py-2.5 bg-black text-white text-xs font-bold rounded-xl hover:bg-gray-800 transition-colors disabled:bg-gray-400"
                         >
                             {saving ? '儲存中...' : '儲存變更'}
-                        </button>
+                        </button>}
                     </div>
                 </form>
             </div>
