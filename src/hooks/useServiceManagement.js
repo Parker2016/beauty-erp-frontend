@@ -1,6 +1,8 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { adminService } from '../services/admin';
+import { getServiceGroup, groupServiceItems } from '../utils/bookingServices';
 import { getApiErrorMessage } from '../utils/error';
+import { buildServiceReorderItems, startServiceReorder } from '../utils/serviceOrdering';
 
 export const useServiceManagement = () => {
   // 核心數據狀態
@@ -8,6 +10,9 @@ export const useServiceManagement = () => {
   const [providerOptions, setProviderOptions] = useState([]); 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [isReordering, setIsReordering] = useState(false);
+  const writeLock = useRef(false);
+  const servicesByGroup = useMemo(() => groupServiceItems(services), [services]);
 
   // 彈窗與表單本地狀態
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -47,6 +52,7 @@ export const useServiceManagement = () => {
    * 打開新增彈窗
    */
   const openCreateModal = () => {
+    if (writeLock.current) return;
     setEditingService(null);
     setFormData({
       name: '',
@@ -63,6 +69,7 @@ export const useServiceManagement = () => {
    * 打開編輯彈窗：將後端 nested 的 providers 物件陣列轉化為前端表單所需的純 ID 陣列
    */
   const openEditModal = (service) => {
+    if (writeLock.current) return;
     setEditingService(service);
     setFormData({
       name: service.name,
@@ -95,6 +102,7 @@ export const useServiceManagement = () => {
    */
   const handleSave = async (e) => {
     e.preventDefault();
+    if (writeLock.current) return;
     
     // 防呆驗證：必須指派至少一位美甲師才能上架服務
     if (formData.provider_ids.length === 0) {
@@ -102,6 +110,7 @@ export const useServiceManagement = () => {
       return;
     }
 
+    writeLock.current = true;
     setLoading(true);
     setError(null);
     try {
@@ -119,6 +128,7 @@ export const useServiceManagement = () => {
       console.error('Save service error:', err);
       setError(getApiErrorMessage(err, '儲存失敗，請檢查參數格式。'));
     } finally {
+      writeLock.current = false;
       setLoading(false);
     }
   };
@@ -127,8 +137,9 @@ export const useServiceManagement = () => {
    * 刪除/下架品項：對齊 adminService.deleteService(id)
    */
   const handleDelete = async (id) => {
-    if (!window.confirm('警告：確定要永久下架此服務品項嗎？下架後客戶將無法在前端預約。')) return;
+    if (writeLock.current || !window.confirm('警告：確定要永久下架此服務品項嗎？下架後客戶將無法在前端預約。')) return;
     
+    writeLock.current = true;
     setLoading(true);
     setError(null);
     try {
@@ -138,15 +149,37 @@ export const useServiceManagement = () => {
       console.error('Delete service error:', err);
       setError(getApiErrorMessage(err, '刪除失敗，請稍後再試。'));
     } finally {
+      writeLock.current = false;
       setLoading(false);
+    }
+  };
+
+  const moveService = async (service, direction) => {
+    if (loading || isModalOpen) return;
+    const group = servicesByGroup.get(getServiceGroup(service)) ?? [];
+    const items = buildServiceReorderItems(group, service.id, direction);
+    const pending = startServiceReorder(items, writeLock, adminService.reorderServices, adminService.getServices);
+    if (!pending) return;
+
+    setIsReordering(true);
+    setError(null);
+    try {
+      setServices(await pending);
+    } catch (err) {
+      setError(getApiErrorMessage(err, '無法更新服務排序，請稍後再試。'));
+    } finally {
+      setIsReordering(false);
     }
   };
 
   return {
     services,
+    servicesByGroup,
     providerOptions,
     loading,
     error,
+    isReordering,
+    moveService,
     isModalOpen,
     setIsModalOpen,
     formData,

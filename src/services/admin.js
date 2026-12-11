@@ -173,6 +173,10 @@ export const adminService = {
     return http.get('admin/services/');
   },
 
+  reorderServices: (items) => {
+    return http.post('admin/services/reorder/', { items });
+  },
+
   /**
    * 上架新服務品項
    * @param {Object} data - { name, price, duration_minutes, description, is_addon, provider_ids: [1, 2] }
