@@ -1,11 +1,60 @@
 // src/services/admin.js
 import http from '../utils/http.js';
+import { getSession } from '../utils/session.js';
 
 const dashboardParams = (startDate, endDate, providerId) => ({
   start_date: startDate,
   end_date: endDate,
   ...(providerId && providerId !== 'all' ? { provider_id: providerId } : {})
 });
+
+let activeAppointmentExport;
+
+const downloadAppointmentFile = async ({ start_date, end_date, provider_id, file_format = 'xlsx' }, generation) => {
+  let blob;
+  try {
+    blob = await http.get('admin/appointments/export/', {
+      params: { ...dashboardParams(start_date, end_date, provider_id), file_format },
+      responseType: 'blob'
+    });
+  } catch (error) {
+    if (getSession().generation !== generation) return;
+    const errorBlob = error.response?.data;
+    if (errorBlob instanceof Blob && (!errorBlob.type || /\bjson\b/i.test(errorBlob.type))) {
+      try {
+        error.response.data = JSON.parse(await errorBlob.text());
+      } catch {
+        // 無法解碼時保留原 HTTP 錯誤，讓畫面使用預設訊息。
+      }
+    }
+    if (getSession().generation === generation) throw error;
+    return;
+  }
+
+  if (getSession().generation !== generation) return;
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  try {
+    link.href = url;
+    link.download = `預約總表_${start_date}_${end_date}.${file_format}`;
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+};
+
+const exportAppointments = (params) => {
+  const { generation } = getSession();
+  if (activeAppointmentExport?.generation === generation) return activeAppointmentExport.promise;
+
+  const promise = downloadAppointmentFile(params, generation).finally(() => {
+    if (activeAppointmentExport?.promise === promise) activeAppointmentExport = undefined;
+  });
+  activeAppointmentExport = { generation, promise };
+  return promise;
+};
 
 /**
  * 業主後台管理核心 API 服務模組
@@ -39,6 +88,8 @@ export const adminService = {
     adminService.getCalendarAppointments(startDate, endDate, providerId),
     adminService.getDashboardStats(startDate, endDate, providerId)
   ]),
+
+  exportAppointments,
 
   // =========================================================================
   // 2. 預約單與施作紀錄管理 (Appointments & Records)

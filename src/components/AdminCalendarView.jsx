@@ -34,6 +34,7 @@ const AdminCalendarView = () => {
     selectedAppointment, setSelectedAppointment,
     navigateDate,
     refreshData,
+    exportAppointments, isExporting, exportError,
     providers,
     selectedProviderId,
     setSelectedProviderId
@@ -141,10 +142,31 @@ const AdminCalendarView = () => {
               →
             </button>
           </div>
+
+          <div className="flex items-center gap-2" aria-busy={isExporting}>
+            <button
+              type="button"
+              onClick={() => exportAppointments()}
+              disabled={isExporting}
+              className="px-3 py-2 rounded-xl bg-[#8c7654] text-white text-xs font-bold whitespace-nowrap hover:bg-[#746044] disabled:opacity-60"
+            >
+              {isExporting ? '匯出中…' : '匯出總表'}
+            </button>
+            <button
+              type="button"
+              aria-label="下載 CSV 總表"
+              onClick={() => exportAppointments('csv')}
+              disabled={isExporting}
+              className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-gray-700 text-xs font-bold hover:bg-gray-50 disabled:opacity-60"
+            >
+              CSV
+            </button>
+          </div>
         </div>
       </header>
 
       {error && <p role="alert" className="mb-4 p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{error}</p>}
+      {exportError && <p role="alert" className="mb-4 p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{exportError}</p>}
 
       {/* ================= 2. 營收指標列 ================= */}
       <section aria-label="區間營運統計" aria-busy={loading} className="grid grid-cols-2 sm:grid-cols-6 gap-3 md:gap-5 mb-6">

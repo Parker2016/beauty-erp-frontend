@@ -1,19 +1,24 @@
 // src/hooks/useAdminDashboard.js
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { adminService } from '../services/admin'; 
 import { useAuth } from './useAuth';
 import { getDashboardDateRange } from '../utils/adminDashboard';
 import { getAdminPermissions } from '../utils/adminPermissions';
 import { getApiErrorMessage } from '../utils/error';
+import { getSession, subscribeSession } from '../utils/session';
 import { addCalendarDays, addCalendarMonths, getCalendarWeek, getTaipeiDate } from '../utils/taipeiDate';
 
 const emptyAppointments = [];
+const getSessionGeneration = () => getSession().generation;
 
 export const useAdminDashboard = () => {
   const { user } = useAuth();
   const { canAccessBackOffice, canManageShop, shopId, staffProviderId } = getAdminPermissions(user);
   const [result, setResult] = useState(null);
   const [refreshCount, setRefreshCount] = useState(0);
+  const [exportState, setExportState] = useState(null);
+  const generation = useSyncExternalStore(subscribeSession, getSessionGeneration);
+  const currentExport = exportState?.generation === generation ? exportState : null;
   
   const [providers, setProviders] = useState([]);
   const [providerError, setProviderError] = useState(null);
@@ -98,6 +103,24 @@ export const useAdminDashboard = () => {
 
   const navigateWeek = (direction) => navigateDate(direction);
 
+  const exportAppointments = async (fileFormat = 'xlsx') => {
+    if (!canAccessBackOffice || currentExport?.loading || generation !== getSessionGeneration()) return;
+    setExportState({ generation, loading: true });
+    try {
+      await adminService.exportAppointments({
+        start_date: startDate,
+        end_date: endDate,
+        provider_id: selectedProviderId,
+        file_format: fileFormat
+      });
+      if (generation === getSessionGeneration()) setExportState(null);
+    } catch (error) {
+      if (generation === getSessionGeneration()) {
+        setExportState({ generation, error: getApiErrorMessage(error, '無法匯出預約總表，請稍後再試。') });
+      }
+    }
+  };
+
   return {
     stats: currentResult?.stats,
     startDate,
@@ -105,6 +128,9 @@ export const useAdminDashboard = () => {
     appointments,
     loading: canAccessBackOffice && currentResult === null,
     error: currentResult?.error || providerError,
+    exportAppointments,
+    isExporting: Boolean(currentExport?.loading),
+    exportError: currentExport?.error,
     viewMode,
     setViewMode,
     currentDate,
