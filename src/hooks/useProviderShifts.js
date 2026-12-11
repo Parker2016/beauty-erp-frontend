@@ -2,13 +2,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { adminService } from '../services/admin';
 import { getApiErrorMessage } from '../utils/error';
-import { formatDateKey } from '../utils/taipeiDate';
 
-export const useProviderShifts = (query) => {
+export const useProviderShifts = (query, canWriteShifts) => {
     const [result, setResult] = useState(null);
     const [refreshCount, setRefreshCount] = useState(0);
     const [saving, setSaving] = useState(false);
-    const saveLock = useRef(false);
+    const writeLock = useRef(false);
 
     useEffect(() => {
         if (!query) return;
@@ -28,83 +27,41 @@ export const useProviderShifts = (query) => {
 
     const currentResult = result?.query === query && result?.refreshCount === refreshCount ? result : null;
 
-    const saveShifts = async (providerId, shifts, fallback) => {
-        if (saveLock.current) return false;
-        saveLock.current = true;
+    const writeShift = async (request, fallback) => {
+        if (!query || !canWriteShifts) return { success: false, error: '目前無法管理這位設計師的班表。' };
+        if (writeLock.current) return { success: false };
+        writeLock.current = true;
         setSaving(true);
         try {
-            await adminService.batchSaveShifts({ provider_id: providerId, shifts });
-            return true;
+            await request();
+            setRefreshCount(count => count + 1);
+            return { success: true };
         } catch (error) {
-            alert(getApiErrorMessage(error, fallback));
-            return false;
+            return { success: false, error: getApiErrorMessage(error, fallback) };
         } finally {
-            saveLock.current = false;
+            writeLock.current = false;
             setSaving(false);
         }
     };
 
-    /**
-     * 2. 整月批次排班 (核心功能)
-     * 支援直接傳入 shifts 陣列 (支援週一至週日獨立範本)，或傳入年月參數自動產生
-     */
-    const batchGenerateMonthShifts = async ({
-        providerId,
-        shifts: incomingShifts, // 💡 優先接收前端已產生的班表陣列
-        year,
-        month,
-        defaultStart = "11:00",
-        defaultEnd = "19:00",
-        restDaysOfWeek = []
-    }) => {
-        if (saveLock.current) return false;
-        if (!providerId) {
-            alert("請先選擇服務人員！");
-            return false;
-        }
+    const saveShifts = (shifts, fallback) => writeShift(
+        () => adminService.batchSaveShifts({ provider_id: query.provider_id, shifts }), fallback
+    );
 
-        let batchItems = incomingShifts;
-        if (!Array.isArray(batchItems) || !batchItems.length) {
-            if (!year || !month) {
-                alert('缺少排班資料或年月參數！');
-                return false;
-            }
-            const daysInMonth = new Date(year, month, 0).getDate();
-            batchItems = Array.from({ length: daysInMonth }, (_, index) => {
-                const date = new Date(year, month - 1, index + 1);
-                const isOff = restDaysOfWeek.includes(date.getDay());
-                return {
-                    date: formatDateKey(date),
-                    start_time: isOff ? null : defaultStart,
-                    end_time: isOff ? null : defaultEnd,
-                    is_off: isOff,
-                    break_times: []
-                };
-            });
+    const deleteShift = (shift) => {
+        if (!shift?.id || shift.provider !== Number(query?.provider_id)) {
+            return { success: false, error: '找不到這位設計師的班表。' };
         }
-        const success = await saveShifts(providerId, batchItems, '批次排班儲存失敗，請稍後再試。');
-        if (success) alert('✅ 整月排班批次產生成功！');
-        return success;
+        return writeShift(() => adminService.deleteShift(shift.id), '無法刪除班表，請稍後再試。');
     };
-
-    /**
-     * 3. 單日快速修改 (臨時調整某天上下班、休息時段或請假)
-     */
-    const updateSingleShift = (providerId, dateStr, shiftData) => saveShifts(providerId, [{
-        date: dateStr,
-        is_off: shiftData.is_off,
-        start_time: shiftData.is_off ? null : shiftData.start_time,
-        end_time: shiftData.is_off ? null : shiftData.end_time,
-        break_times: shiftData.is_off ? [] : (shiftData.break_times || [])
-    }], '無法更新班表，請稍後再試。');
 
     return {
         shifts: currentResult?.shifts ?? [],
         loading: Boolean(query && !currentResult),
         error: currentResult?.error,
         saving,
-        refreshShifts: () => setRefreshCount(count => count + 1),
-        batchGenerateMonthShifts,
-        updateSingleShift
+        saveMonthShifts: (shifts) => saveShifts(shifts, '批次排班儲存失敗，請稍後再試。'),
+        saveSingleShift: (date, shiftData) => saveShifts([{ ...shiftData, date }], '無法儲存班表，請稍後再試。'),
+        deleteShift
     };
 };

@@ -3,7 +3,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useProviderShifts } from '../hooks/useProviderShifts';
 import { useAuth } from '../hooks/useAuth';
 import { adminService } from '../services/admin';
-import { getAdminPermissions } from '../utils/adminPermissions';
+import { getShiftPermissions } from '../utils/adminPermissions';
 import { getApiErrorMessage } from '../utils/error';
 import { addCalendarDays, formatDateKey, getCalendarWeek, getTaipeiDate } from '../utils/taipeiDate';
 import BatchShiftModal from '../components/modals/BatchShiftModal';
@@ -16,28 +16,28 @@ const getWeekRange = (date) => {
 
 const ProviderSchedulePage = () => {
     const { user } = useAuth();
-    const { canAccessBackOffice, canManageShop, shopId, staffProviderId } = getAdminPermissions(user);
     const [providers, setProviders] = useState([]);
     const [providerError, setProviderError] = useState(null);
     const [managerProviderId, setSelectedProviderId] = useState('all');
-    const selectedProviderId = canManageShop ? managerProviderId : staffProviderId;
+    const { canAccessShifts, canSwitchProvider, canWriteShifts, shopId, providerId: selectedProviderId } =
+        getShiftPermissions(user, managerProviderId);
     
     const [currentDate, setCurrentDate] = useState(getTaipeiDate);
     const weekInfo = getWeekRange(currentDate);
-    const query = useMemo(() => canAccessBackOffice ? {
+    const query = useMemo(() => canAccessShifts ? {
         shopId,
         provider_id: selectedProviderId,
         start_date: weekInfo.start,
         end_date: weekInfo.end
-    } : null, [canAccessBackOffice, shopId, selectedProviderId, weekInfo.start, weekInfo.end]);
-    const { shifts, loading, error, saving, refreshShifts, batchGenerateMonthShifts, updateSingleShift } = useProviderShifts(query);
+    } : null, [canAccessShifts, shopId, selectedProviderId, weekInfo.start, weekInfo.end]);
+    const { shifts, loading, error, saving, saveMonthShifts, saveSingleShift, deleteShift } = useProviderShifts(query, canWriteShifts);
 
-    const [batchTarget, setBatchTarget] = useState(null);
+    const [batchQuery, setBatchQuery] = useState(null);
     const [editingDayInfo, setEditingDayInfo] = useState(null);
 
     // 1. 初始化撈取美甲師清單
     useEffect(() => {
-        if (!canManageShop) return;
+        if (!canSwitchProvider) return;
         let active = true;
         const fetchProviders = async () => {
             try {
@@ -49,7 +49,7 @@ const ProviderSchedulePage = () => {
         };
         fetchProviders();
         return () => { active = false; };
-    }, [canManageShop, shopId]);
+    }, [canSwitchProvider, shopId]);
 
     const handlePrevWeek = () => {
         setCurrentDate(date => addCalendarDays(date, -7));
@@ -62,20 +62,21 @@ const ProviderSchedulePage = () => {
     const selectedProvider = providers.find(p => p.id === Number(selectedProviderId));
     const dayNames = ['週一', '週二', '週三', '週四', '週五', '週六', '週日'];
 
-    if (!canAccessBackOffice) return null;
+    if (!canAccessShifts) return null;
 
     return (
         <div className="bg-white border border-gray-100 rounded-2xl md:rounded-3xl p-4 md:p-6 shadow-sm min-h-[600px] text-left">
             {/* 標題與操作列 */}
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-gray-100 pb-4 mb-6 gap-4">
                 <div>
-                    <h2 className="text-lg md:text-xl font-black text-gray-900">{canManageShop ? '排班管理' : '我的排班'}</h2>
-                    <p className="text-xs text-gray-400 mt-1">{canManageShop ? '管理每週工時、公休、休息時段與總表檢視' : '查看本人的每週工時、公休與休息時段'}</p>
+                    <h2 className="text-lg md:text-xl font-black text-gray-900">{canSwitchProvider ? '排班管理' : '我的排班'}</h2>
+                    <p className="text-xs text-gray-400 mt-1">{canSwitchProvider ? '管理每週工時、公休、休息時段與總表檢視' : '管理本人的每週工時、公休與休息時段'}</p>
                 </div>
 
-                {canManageShop && <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+                <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
                     {/* 下拉選單加入「全部美甲師」選項 */}
-                    <select 
+                    {canSwitchProvider && <select
+                        aria-label="選擇設計師"
                         value={selectedProviderId} 
                         onChange={(e) => setSelectedProviderId(e.target.value)}
                         className="px-3 py-2 text-xs font-bold border border-gray-200 rounded-xl bg-gray-50 focus:border-black focus:outline-none"
@@ -84,18 +85,20 @@ const ProviderSchedulePage = () => {
                         {providers.map(p => (
                             <option key={p.id} value={p.id}>{p.name}</option>
                         ))}
-                    </select>
+                    </select>}
 
                     {/* 只有在選取特定美甲師時才顯示「整月排班設定」按鈕 */}
-                    {selectedProviderId !== 'all' && (
+                    {canWriteShifts && (
                         <button 
-                            onClick={() => setBatchTarget({ providerId: selectedProviderId, name: selectedProvider?.name ?? '' })}
+                            type="button"
+                            disabled={saving}
+                            onClick={() => setBatchQuery(query)}
                             className="px-4 py-2 bg-black text-white text-xs font-bold rounded-xl hover:bg-gray-800 transition-colors shadow-sm"
                         >
                             ⚙️ 整月排班設定
                         </button>
                     )}
-                </div>}
+                </div>
             </div>
 
             {/* 週間切換控制列 */}
@@ -141,15 +144,14 @@ const ProviderSchedulePage = () => {
                                         {weekInfo.weekDates.map(dateStr => {
                                             // 找出這位美甲師在這一天的排班
                                             const shiftData = shifts.find(s => s.provider === provider.id && s.date === dateStr);
-                                            const isOff = shiftData ? shiftData.is_off : true;
                                             const startTime = shiftData?.start_time ? shiftData.start_time.slice(0, 5) : '';
                                             const endTime = shiftData?.end_time ? shiftData.end_time.slice(0, 5) : '';
 
                                             return (
                                                 <td key={dateStr} className="p-2 text-center">
-                                                    {isOff ? (
+                                                    {!shiftData || shiftData.is_off ? (
                                                         <span className="inline-block px-2 py-1 bg-gray-100 text-gray-400 rounded-lg text-[11px] font-bold">
-                                                            休假
+                                                            {shiftData ? '已設定公休' : '尚未排班'}
                                                         </span>
                                                     ) : (
                                                         <div 
@@ -177,14 +179,14 @@ const ProviderSchedulePage = () => {
                 <div className="grid grid-cols-1 md:grid-cols-7 gap-3">
                     {weekInfo.weekDates.map((dateStr, index) => {
                         const shiftData = shifts.find(s => s.provider === Number(selectedProviderId) && s.date === dateStr);
-                        const isOff = shiftData ? shiftData.is_off : true;
+                        const isWorking = Boolean(shiftData && !shiftData.is_off);
                         const startTime = shiftData?.start_time ? shiftData.start_time.slice(0, 5) : '11:30';
                         const endTime = shiftData?.end_time ? shiftData.end_time.slice(0, 5) : '20:00';
                         const breakTimes = shiftData?.break_times || [];
                         
                         // 時間軸切分邏輯
                         let timelineSegments = [];
-                        if (!isOff) {
+                        if (isWorking) {
                             const sortedBreaks = [...breakTimes].sort((a, b) => a.start.localeCompare(b.start));
                             let currentTime = startTime;
                             
@@ -209,7 +211,7 @@ const ProviderSchedulePage = () => {
                             <div 
                                 key={dateStr}
                                 className={`border rounded-2xl p-3 flex flex-col justify-between transition-all ${
-                                    isOff ? 'bg-gray-50/60 border-gray-200 opacity-75' : 'bg-white border-gray-200 shadow-sm'
+                                    isWorking ? 'bg-white border-gray-200 shadow-sm' : 'bg-gray-50/60 border-gray-200'
                                 }`}
                             >
                                 <div>
@@ -219,9 +221,9 @@ const ProviderSchedulePage = () => {
                                     </div>
 
                                     <div className="my-2 space-y-1.5">
-                                        {isOff ? (
+                                        {!isWorking ? (
                                             <div className="py-3 text-center bg-gray-200/60 rounded-xl text-xs font-black text-gray-500">
-                                                💤 公休
+                                                {shiftData ? '已設定公休' : '尚未排班'}
                                             </div>
                                         ) : (
                                             timelineSegments.map((seg, sIdx) => (
@@ -241,15 +243,13 @@ const ProviderSchedulePage = () => {
                                     </div>
                                 </div>
 
-                                {canManageShop && <button
-                                    onClick={() => setEditingDayInfo({
-                                        providerId: selectedProviderId,
-                                        dateStr,
-                                        shiftData: shiftData || { is_off: isOff }
-                                    })}
+                                {canWriteShifts && <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => setEditingDayInfo({ query, dateStr, shiftData })}
                                     className="w-full py-1.5 text-xs font-bold rounded-xl bg-gray-100 text-gray-700 hover:bg-black hover:text-white transition-colors mt-2"
                                 >
-                                    ✏️ 編輯
+                                    {shiftData ? '編輯' : '新增'}
                                 </button>}
                             </div>
                         );
@@ -258,26 +258,24 @@ const ProviderSchedulePage = () => {
             )}
 
             {/* 批次排班 Modal */}
-            {canManageShop && <BatchShiftModal
-                isOpen={Boolean(batchTarget)}
-                onClose={() => setBatchTarget(null)}
-                selectedProviderId={batchTarget?.providerId}
-                providerName={batchTarget?.name}
-                onSave={batchGenerateMonthShifts}
+            {canWriteShifts && <BatchShiftModal
+                key={selectedProviderId}
+                isOpen={batchQuery === query}
+                onClose={() => setBatchQuery(null)}
+                providerName={canSwitchProvider ? (selectedProvider?.name ?? '所選設計師') : '本人'}
+                onSave={saveMonthShifts}
                 saving={saving}
-                onSuccess={refreshShifts}
             />}
 
             {/* 單日編輯 Modal */}
-            {canManageShop && editingDayInfo && <SingleDayShiftModal
-                key={`${editingDayInfo.providerId}:${editingDayInfo.dateStr}`}
+            {canWriteShifts && editingDayInfo?.query === query && <SingleDayShiftModal
+                key={editingDayInfo.dateStr}
                 onClose={() => setEditingDayInfo(null)}
-                providerId={editingDayInfo.providerId}
                 dateStr={editingDayInfo.dateStr}
                 initialShiftData={editingDayInfo.shiftData}
-                onSave={updateSingleShift}
+                onSave={saveSingleShift}
+                onDelete={deleteShift}
                 saving={saving}
-                onSuccess={refreshShifts}
             />}
         </div>
     );

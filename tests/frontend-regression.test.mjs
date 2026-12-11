@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { getDashboardDateRange, getDashboardPeriodMetrics } from '../src/utils/adminDashboard.js';
-import { getAdminPermissions, getAppointmentEditableFields } from '../src/utils/adminPermissions.js';
+import { getAdminPermissions, getAppointmentEditableFields, getShiftPermissions } from '../src/utils/adminPermissions.js';
 import { buildAppointmentPatch, getAppointmentEditForm } from '../src/utils/appointmentEdit.js';
 import { toggleBookingService } from '../src/utils/bookingServices.js';
 import { getApiErrorMessage } from '../src/utils/error.js';
@@ -46,6 +46,28 @@ test('店長、已指派員工與訪客使用各自的權限範圍', () => {
     assert.equal(permissions.canManageShop, false);
     assert.equal(permissions.staffProviderId, null);
   }
+});
+
+test('排班對象只由店長切換，美甲師固定為本人，未綁定者停用寫入', () => {
+  const manager = { role: 'MANAGER', shop_id: 18 };
+  assert.deepEqual(getShiftPermissions(manager), {
+    shopId: 18, providerId: 'all', canAccessShifts: true, canSwitchProvider: true, canWriteShifts: false,
+  });
+  for (const providerId of [41, '42']) {
+    assert.deepEqual(getShiftPermissions(manager, providerId), {
+      shopId: 18, providerId, canAccessShifts: true, canSwitchProvider: true, canWriteShifts: true,
+    });
+  }
+  const bound = { role: 'STAFF', shop_id: 18, provider_id: 41 };
+  for (const attemptedTarget of ['all', 42]) {
+    assert.deepEqual(getShiftPermissions(bound, attemptedTarget), {
+      shopId: 18, providerId: 41, canAccessShifts: true, canSwitchProvider: false, canWriteShifts: true,
+    });
+  }
+  assert.deepEqual(getShiftPermissions({ ...bound, provider_id: null }, 42), {
+    shopId: 18, providerId: null, canAccessShifts: false, canSwitchProvider: false, canWriteShifts: false,
+  });
+  assert.equal(getShiftPermissions({ ...bound, shop_id: null }).canWriteShifts, false);
 });
 
 test('營運看板以所選區間顯示營收、拆帳與預約數', () => {
@@ -259,6 +281,42 @@ describe('JWT 請求與工作階段', () => {
   });
 
   const refreshRequests = () => requests.filter(({ config }) => config.url === 'auth/refresh/');
+
+  test('查詢、批次寫入與刪除班表使用本人範圍和既有 API 契約', async () => {
+    const { adminService } = await import('../src/services/admin.js');
+    const { providerId } = getShiftPermissions(user, 'all');
+    const params = { provider_id: providerId, start_date: '2026-12-14', end_date: '2026-12-20' };
+    const shifts = [
+      { date: '2026-12-15', start_time: '11:00', end_time: '19:00', is_off: false, break_times: [] },
+      { date: '2026-12-16', start_time: null, end_time: null, is_off: true, break_times: [] },
+    ];
+    const row = { id: 12, provider: providerId, ...shifts[0] };
+
+    const read = adminService.getShifts(params);
+    const save = adminService.batchSaveShifts({ provider_id: providerId, shifts });
+    const remove = adminService.deleteShift(row.id);
+    assert.equal(requests.length, 3);
+    const [listRequest, batchRequest, deleteRequest] = requests;
+    assert.equal(listRequest.config.method, 'get');
+    assert.equal(listRequest.config.url, 'admin/shifts/');
+    assert.deepEqual(listRequest.config.params, params);
+    assert.equal(batchRequest.config.method, 'post');
+    assert.equal(batchRequest.config.url, 'admin/shifts/batch/');
+    assert.deepEqual(JSON.parse(batchRequest.config.data), { provider_id: 41, shifts });
+    assert.equal(deleteRequest.config.method, 'delete');
+    assert.equal(deleteRequest.config.url, 'admin/shifts/12/');
+    assert.equal(deleteRequest.config.data, undefined);
+    for (const request of requests) assert.equal(request.authorization, 'Bearer old-access');
+
+    const conflict = '排班異動與既有預約衝突：2026-12-15。請先調整預約。';
+    batchRequest.reject(400, { error: conflict });
+    deleteRequest.reject(400, { error: conflict });
+    for (const written of [save, remove]) {
+      await assert.rejects(written, (error) => getApiErrorMessage(error, '儲存失敗') === conflict);
+    }
+    listRequest.respond([row]);
+    assert.deepEqual(await read, [row]);
+  });
 
   test('週月切換、翻頁與設計師篩選使行事曆及統計送出相同的查詢參數', async () => {
     const { adminService } = await import('../src/services/admin.js');
