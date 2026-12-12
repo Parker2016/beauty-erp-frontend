@@ -1,6 +1,16 @@
 import { addCalendarDays, addCalendarMonths, formatDateKey, formatTaipeiDateTimeInput } from './taipeiDate.js';
 
-export const getCalendarEventKey = event => event?.kind === 'busy' ? event.event_key : event?.id;
+export const getCalendarEventKey = event => {
+  if (event?.kind === 'busy') return event.event_key;
+  if (!Number.isInteger(event?.id)) return undefined;
+  return `${event.kind === 'block' ? 'block' : 'appointment'}:${event.id}`;
+};
+
+export const getSelectedCalendarEvent = (events, key, autoSelect) => {
+  if (key === undefined) return (autoSelect ? events[0] : null) ?? null;
+  if (key === null) return null;
+  return events.find(event => getCalendarEventKey(event) === key) ?? null;
+};
 
 export const getCalendarProviderLabel = provider => provider.is_manager ? `${provider.name}（店長）` : provider.name;
 

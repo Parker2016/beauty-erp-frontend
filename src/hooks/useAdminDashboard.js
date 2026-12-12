@@ -1,6 +1,6 @@
 // src/hooks/useAdminDashboard.js
 import { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
-import { getCalendarEventKey, getDashboardDateRange } from '../utils/adminDashboard';
+import { getDashboardDateRange, getSelectedCalendarEvent } from '../utils/adminDashboard';
 import { createAdminDashboardRequests } from '../utils/adminDashboardRequests';
 import { getAdminPermissions } from '../utils/adminPermissions';
 import { getSession, subscribeSession } from '../utils/session';
@@ -11,7 +11,7 @@ const emptyProviders = [];
 
 export const useAdminDashboard = () => {
   const { user, generation } = useSyncExternalStore(subscribeSession, getSession, getSession);
-  const { canAccessBackOffice, staffProviderId } = getAdminPermissions(user);
+  const { canAccessBackOffice, canManageShop, staffProviderId } = getAdminPermissions(user);
   const dashboard = useMemo(() => createAdminDashboardRequests(user, generation), [user, generation]);
   const state = useSyncExternalStore(dashboard.subscribe, dashboard.getSnapshot, dashboard.getSnapshot);
 
@@ -19,7 +19,6 @@ export const useAdminDashboard = () => {
   const [viewMode, setViewMode] = useState('month');
 
   const [currentDate, setCurrentDate] = useState(getTaipeiDate);
-  const [selection, setSelection] = useState(null);
 
   const weekDays = useMemo(() => getCalendarWeek(currentDate), [currentDate]);
 
@@ -46,18 +45,9 @@ export const useAdminDashboard = () => {
     dashboard.setDateRange(startDate, endDate);
   }, [dashboard, startDate, endDate]);
 
-  // 智慧預選：當預約資料更新時保持或選擇第一筆
   const matchesRange = startDate === state.startDate && endDate === state.endDate;
   const appointments = (matchesRange && state.calendar.data) || emptyAppointments;
-  const currentSelection = selection?.dashboard === dashboard ? selection : null;
-  const defaultAppointment = currentSelection?.appointments !== appointments && globalThis.window?.innerWidth >= 1024
-    ? appointments[0]
-    : null;
-  const selectedEvent = currentSelection?.key == null
-    ? null
-    : appointments.find(app => getCalendarEventKey(app) === currentSelection.key);
-  const selectedAppointment = selectedEvent ?? defaultAppointment ?? null;
-  const setSelectedAppointment = (appointment) => setSelection({ dashboard, key: getCalendarEventKey(appointment), appointments });
+  const selectedAppointment = getSelectedCalendarEvent(appointments, state.selectedEventKey, globalThis.window?.innerWidth >= 1024);
 
   // 4. 智慧切換日期：依據當前模式切換月或週
   const navigateDate = (direction) => {
@@ -85,7 +75,7 @@ export const useAdminDashboard = () => {
     weekDays,
     monthDays,
     selectedAppointment,
-    setSelectedAppointment,
+    setSelectedAppointment: dashboard.selectCalendarEvent,
     editingAppointment: state.editing?.appointment,
     openEditModal: dashboard.openEditModal,
     closeEditModal: () => dashboard.closeEditModal(state.editing),
@@ -94,5 +84,14 @@ export const useAdminDashboard = () => {
     setSelectedProviderId: dashboard.setSelectedProviderId,
     navigateDate,
     refreshData: dashboard.refreshData,
+    refreshCalendar: dashboard.refreshCalendar,
+    canCreateScheduleBlock: canAccessBackOffice && (!canManageShop || Boolean(state.providers.data?.length)),
+    scheduleBlockDialog: state.scheduleBlockDialog,
+    openScheduleBlockCreate: dashboard.openScheduleBlockCreate,
+    openScheduleBlockEdit: dashboard.openScheduleBlockEdit,
+    openScheduleBlockDelete: dashboard.openScheduleBlockDelete,
+    closeScheduleBlockDialog: dashboard.closeScheduleBlockDialog,
+    changeScheduleBlockField: dashboard.changeScheduleBlockField,
+    submitScheduleBlock: dashboard.submitScheduleBlock,
   };
 };
