@@ -6,10 +6,29 @@ import { getAdminPermissions, getAppointmentEditableFields } from '../utils/admi
 import { buildAppointmentPatch, getAppointmentEditForm } from '../utils/appointmentEdit';
 import { APPOINTMENT_STATUSES, getAppointmentStatus, isAppointmentStatus } from '../utils/appointmentStatus';
 import { getApiErrorMessage } from '../utils/error';
+import { getServiceCategoryLabel } from '../utils/serviceOrdering';
 import { getTaipeiDate, serializeTaipeiDateTimeInput } from '../utils/taipeiDate';
 import AppointmentCalculatorModal from './calculator/AppointmentCalculatorModal';
 
 const panelClassName = 'bg-white w-full max-w-2xl rounded-3xl shadow-2xl overflow-hidden relative z-10 max-h-[90vh] flex flex-col animate-fade-in-up';
+
+const AppointmentServiceItems = ({ items }) => (
+    <ul className="mt-1 space-y-1">
+        {items.map(item => {
+            const categoryLabel = getServiceCategoryLabel(item);
+            return (
+                <li key={item.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                    <span className="min-w-0 break-words font-bold">{item.name}</span>
+                    {categoryLabel && (
+                        <span className="rounded-md border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-gray-600">
+                            {categoryLabel}
+                        </span>
+                    )}
+                </li>
+            );
+        })}
+    </ul>
+);
 
 const AppointmentEditor = ({ appointmentId, user, onClose, onRefresh }) => {
     const [detail, setDetail] = useState(null);
@@ -269,19 +288,18 @@ const AppointmentEditor = ({ appointmentId, user, onClose, onRefresh }) => {
                             </label>
                         </div>
 
-                        {/* 多選主造型名稱串接展示 */}
-                        <div className="p-3 bg-gray-50 rounded-xl border border-gray-100/50 text-xs text-gray-500 space-y-1">
-                            <p>🎨 <span className="font-bold text-gray-700">主預約造型：</span>
-                                <span className="font-bold text-gray-800">
-                                    {appointment.services && appointment.services.length > 0
-                                        ? appointment.services.map(s => s.name).join(' ＋ ')
-                                        : (appointment.service_name || '無指定項目')}
-                                </span>
-                            </p>
-                            {appointment.addons && appointment.addons.length > 0 && (
-                                <p>➕ <span className="font-bold text-gray-700">追加附加服務：</span>
-                                    <span className="text-amber-800 font-bold">{appointment.addons.map(a => a.name).join(', ')}</span>
-                                </p>
+                        <div className="p-3 bg-gray-50 rounded-xl border border-gray-100/50 text-xs space-y-3">
+                            <div className="text-gray-800">
+                                <p className="font-bold text-gray-700">🎨 主預約造型</p>
+                                {appointment.services?.length > 0
+                                    ? <AppointmentServiceItems items={appointment.services} />
+                                    : <p className="mt-1 font-bold">{appointment.service_name || '無指定項目'}</p>}
+                            </div>
+                            {appointment.addons?.length > 0 && (
+                                <div className="text-amber-800">
+                                    <p className="font-bold text-gray-700">➕ 追加附加服務</p>
+                                    <AppointmentServiceItems items={appointment.addons} />
+                                </div>
                             )}
                         </div>
                     </div>

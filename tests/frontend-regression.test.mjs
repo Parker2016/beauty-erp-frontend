@@ -8,7 +8,9 @@ import { buildAppointmentPatch, getAppointmentEditForm } from '../src/utils/appo
 import { APPOINTMENT_STATUSES, getAppointmentStatus, isAppointmentStatus } from '../src/utils/appointmentStatus.js';
 import { groupServiceItems, toggleBookingService } from '../src/utils/bookingServices.js';
 import { getApiErrorMessage } from '../src/utils/error.js';
-import { buildServiceReorderItems, getServiceMoveBounds, getServiceSections, startServiceReorder } from '../src/utils/serviceOrdering.js';
+import {
+  buildServiceReorderItems, getServiceCategoryLabel, getServiceMoveBounds, getServiceSections, startServiceReorder,
+} from '../src/utils/serviceOrdering.js';
 import {
   addCalendarMonths, formatDateKey, formatTaipeiTime, getCalendarWeek,
   getMillisecondsUntilTaipeiMidnight, getTaipeiDate, isFutureTaipeiDate,
@@ -229,6 +231,30 @@ test('總營收卡片註明只計已確認預約，區間總筆數在另一張�
   assert.doesNotMatch(revenueCard, /counts\./);
   assert.match(countsCard, /\{counts\.total\} 筆/);
   assert.doesNotMatch(countsCard, /僅計入已確認預約/);
+});
+
+test('預約編輯彈窗逐筆顯示服務與加購的中文分類，未知分類省略標籤', async () => {
+  for (const [item, expected] of [
+    [{ category: 'HAND' }, '手部美甲'],
+    [{ category: 'FOOT' }, '足部美甲'],
+    [{ category: 'PURE_REMOVAL' }, '純保養／純卸甲'],
+    [{ category: 'EAR' }, '采耳'],
+    [{ category: 'ADDON' }, '加購項目'],
+    [{ category: 'HAND', is_addon: true }, '加購項目'],
+    [{ is_addon: true }, '加購項目'],
+    [{ category: 'UNKNOWN' }, null],
+    [{ category: null }, null],
+    [{ category: '' }, null],
+    [{}, null],
+  ]) {
+    assert.equal(getServiceCategoryLabel(item), expected);
+  }
+
+  const modal = await readFile(new URL('../src/components/AppointmentEditModal.jsx', import.meta.url), 'utf8');
+  assert.match(modal, /<AppointmentServiceItems items=\{appointment\.services\} \/>/);
+  assert.match(modal, /<AppointmentServiceItems items=\{appointment\.addons\} \/>/);
+  assert.match(modal, /items\.map\(item => \{\s*const categoryLabel = getServiceCategoryLabel\(item\);/);
+  assert.match(modal, /\{item\.name\}<\/span>\s*\{categoryLabel && \([\s\S]*?\{categoryLabel\}/);
 });
 
 test('共用預約狀態只提供三種選項，未知值一律使用中性標籤與樣式', () => {
