@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { getDashboardDateRange, getDashboardPeriodMetrics } from '../src/utils/adminDashboard.js';
 import { getAdminPermissions, getAppointmentEditableFields, getShiftPermissions } from '../src/utils/adminPermissions.js';
 import { buildAppointmentPatch, getAppointmentEditForm } from '../src/utils/appointmentEdit.js';
+import { APPOINTMENT_STATUSES, getAppointmentStatus, isAppointmentStatus } from '../src/utils/appointmentStatus.js';
 import { groupServiceItems, toggleBookingService } from '../src/utils/bookingServices.js';
 import { getApiErrorMessage } from '../src/utils/error.js';
 import { buildServiceReorderItems, getServiceMoveBounds, getServiceSections, startServiceReorder } from '../src/utils/serviceOrdering.js';
@@ -218,6 +220,33 @@ test('營運看板以所選區間顯示營收、拆帳與預約數', () => {
   } }), emptyMetrics);
 });
 
+test('總營收卡片註明只計已確認預約，區間總筆數在另一張卡片呈現', async () => {
+  const view = await readFile(new URL('../src/components/AdminCalendarView.jsx', import.meta.url), 'utf8');
+  const revenueCard = view.match(/>總營收<\/h3>([\s\S]*?)<\/div>/)?.[1] ?? '';
+  const countsCard = view.match(/>區間總預約<\/h3>([\s\S]*?)<\/div>/)?.[1] ?? '';
+  assert.match(revenueCard, /\{totalRevenue\}/);
+  assert.match(revenueCard, /僅計入已確認預約/);
+  assert.doesNotMatch(revenueCard, /counts\./);
+  assert.match(countsCard, /\{counts\.total\} 筆/);
+  assert.doesNotMatch(countsCard, /僅計入已確認預約/);
+});
+
+test('共用預約狀態只提供三種選項，未知值一律使用中性標籤與樣式', () => {
+  const options = Object.entries(APPOINTMENT_STATUSES).map(([value, { label }]) => [value, label]);
+  assert.deepEqual(options, [
+    ['PENDING', '待確認'], ['CONFIRMED', '已確認'], ['CANCELLED', '已取消'],
+  ]);
+  for (const [value, label] of options) {
+    assert.equal(isAppointmentStatus(value), true);
+    assert.equal(getAppointmentStatus(value).label, label);
+  }
+  for (const value of ['COMPLETED', 'UNKNOWN', 'constructor', null, undefined]) {
+    assert.equal(isAppointmentStatus(value), false);
+    assert.equal(getAppointmentStatus(value).label, '狀態未識別');
+    assert.match(getAppointmentStatus(value).className, /text-gray-600/);
+  }
+});
+
 const staff = { role: 'STAFF', shop_id: 18, provider_id: 41 };
 const appointment = {
   id: 73, shop_id: 18, provider_id: 41, status: 'PENDING',
@@ -263,6 +292,21 @@ test('預約 PATCH 只包含正規化後有變更的欄位，保留 0 與清除�
   const deniedFields = getAppointmentEditableFields(staff, { ...appointment, provider_id: 42 });
   assert.equal(buildAppointmentPatch(initial, { ...initial, status: 'CONFIRMED' }, deniedFields), null);
   assert.equal(buildAppointmentPatch(initial, { ...initial, memo: '新備註' }, fields), null);
+});
+
+test('預約 PATCH 只允許三種合法狀態，既有未知狀態不干擾其他欄位', () => {
+  const fields = getAppointmentEditableFields(staff, appointment);
+  const initial = getAppointmentEditForm(appointment);
+  const unknown = { ...initial, status: 'COMPLETED' };
+
+  for (const status of ['PENDING', 'CONFIRMED', 'CANCELLED']) {
+    assert.deepEqual(buildAppointmentPatch(unknown, { ...unknown, status }, fields), { status });
+  }
+  for (const status of ['COMPLETED', 'UNKNOWN', 'constructor', '', null, undefined]) {
+    assert.equal(buildAppointmentPatch(initial, { ...initial, status, final_price: 0 }, fields), null);
+  }
+  assert.equal(buildAppointmentPatch(unknown, unknown, fields), null);
+  assert.deepEqual(buildAppointmentPatch(unknown, { ...unknown, final_price: 0 }, fields), { final_price: 0 });
 });
 
 test('預約改期使用台北牆鐘時間，與瀏覽器時區無關', (t) => {

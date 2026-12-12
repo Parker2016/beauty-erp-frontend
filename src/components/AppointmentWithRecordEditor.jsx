@@ -1,6 +1,7 @@
 // src/components/AppointmentWithRecordEditor.jsx
 import { useAppointmentManagement } from '../hooks/useAppointmentManagement';
 import AppointmentEditModal from './AppointmentEditModal';
+import CalendarStatusBadge from './calendar/CalendarStatusBadge';
 
 const AppointmentWithRecordEditor = () => {
   const {
@@ -8,21 +9,6 @@ const AppointmentWithRecordEditor = () => {
   } = useAppointmentManagement();
 
   if (loading && appointments.length === 0) return <div className="text-center py-12 text-sm text-gray-400 font-medium bg-[#fcfbfa]">資料同步中...</div>;
-
-  const renderStatusBadge = (status) => {
-    const mapping = {
-      'CONFIRMED': 'bg-emerald-50 text-emerald-600 border-emerald-100',
-      'PENDING': 'bg-amber-50 text-amber-600 border-amber-100',
-      'COMPLETED': 'bg-blue-50 text-blue-600 border-blue-100',
-      'CANCELLED': 'bg-gray-50 text-gray-400 border-gray-100',
-    };
-    const labelMapping = { 'CONFIRMED': '已確認', 'PENDING': '待確認', 'COMPLETED': '已完成', 'CANCELLED': '已取消' };
-    return (
-      <span className={`text-[10px] px-2 py-0.5 rounded-md font-bold border ${mapping[status] || mapping['PENDING']}`}>
-        {labelMapping[status] || '待確認'}
-      </span>
-    );
-  };
 
   return (
     <div className="space-y-4 text-left">
@@ -95,7 +81,7 @@ const AppointmentWithRecordEditor = () => {
                       <span className="text-gray-400 font-normal">NT$ {systemTotal} (基底定價)</span>
                     )}
                   </td>
-                  <td className="p-4">{renderStatusBadge(app.status)}</td>
+                  <td className="p-4"><CalendarStatusBadge status={app.status} /></td>
                   <td className="p-4 text-right">
                     <button
                       onClick={() => openEditModal(app)}
@@ -144,7 +130,7 @@ const AppointmentWithRecordEditor = () => {
                     )}
                   </div>
                 </div>
-                {renderStatusBadge(app.status)}
+                <CalendarStatusBadge status={app.status} />
               </div>
 
               <div className="text-xs text-gray-500 space-y-1.5 mb-3">

@@ -1,3 +1,4 @@
+import { isAppointmentStatus } from './appointmentStatus.js';
 import { formatTaipeiDateTimeInput, serializeTaipeiDateTimeInput } from './taipeiDate.js';
 
 export const getAppointmentEditForm = (appointment) => ({
@@ -25,6 +26,9 @@ export const buildAppointmentPatch = (initial, form, editableFields) => {
         const startTime = serializeTaipeiDateTimeInput(form.start_time);
         if (!startTime) return null;
         payload.start_time = startTime;
+      } else if (field === 'status') {
+        if (!isAppointmentStatus(form.status)) return null;
+        payload.status = form.status;
       } else {
         payload[field] = form[field] || null;
       }
