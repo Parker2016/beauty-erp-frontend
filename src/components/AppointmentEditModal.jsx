@@ -4,6 +4,7 @@ import { adminService } from '../services/admin';
 import { useAuth } from '../hooks/useAuth';
 import { getAdminPermissions, getAppointmentEditableFields } from '../utils/adminPermissions';
 import { buildAppointmentPatch, getAppointmentEditForm } from '../utils/appointmentEdit';
+import { APPOINTMENT_STATUSES, getAppointmentStatus, isAppointmentStatus } from '../utils/appointmentStatus';
 import { getApiErrorMessage } from '../utils/error';
 import { getTaipeiDate, serializeTaipeiDateTimeInput } from '../utils/taipeiDate';
 import AppointmentCalculatorModal from './calculator/AppointmentCalculatorModal';
@@ -74,6 +75,8 @@ const AppointmentEditor = ({ appointmentId, user, onClose, onRefresh }) => {
     const canEdit = editableFields.includes('status');
     const initialForm = getAppointmentEditForm(appointment);
     const formState = { ...initialForm, ...formChanges };
+    const hasKnownStatus = isAppointmentStatus(formState.status);
+    const statusDisplay = getAppointmentStatus(formState.status);
     const payload = buildAppointmentPatch(initialForm, formState, editableFields);
 
     const handleFieldChange = (field, value) => {
@@ -198,15 +201,15 @@ const AppointmentEditor = ({ appointmentId, user, onClose, onRefresh }) => {
                                 <label className="block text-[11px] font-bold text-gray-400 mb-1">{canEdit ? '預約狀態變更' : '預約狀態（唯讀）'}</label>
                                 <div className="relative w-full">
                                     <select
-                                        value={formState.status}
+                                        value={hasKnownStatus ? formState.status : ''}
                                         disabled={!canEdit}
                                         onChange={(e) => handleFieldChange('status', e.target.value)}
-                                        className="w-full appearance-none p-3 pr-10 border border-gray-100 rounded-xl bg-gray-50 text-base sm:text-sm font-bold text-gray-700 focus:outline-none focus:border-[#8c7654] h-[48px] cursor-pointer"
+                                        className={`w-full appearance-none p-3 pr-10 border rounded-xl text-base sm:text-sm font-bold focus:outline-none focus:border-[#8c7654] h-[48px] cursor-pointer ${statusDisplay.className}`}
                                     >
-                                        <option value="PENDING">待確認</option>
-                                        <option value="CONFIRMED">已確認</option>
-                                        <option value="COMPLETED">✅ 施作已完成</option>
-                                        <option value="CANCELLED">❌ 已取消預約</option>
+                                        {!hasKnownStatus && <option value="" disabled>{statusDisplay.label}</option>}
+                                        {Object.entries(APPOINTMENT_STATUSES).map(([status, { label }]) => (
+                                            <option key={status} value={status}>{label}</option>
+                                        ))}
                                     </select>
                                     <div className="pointer-events-none absolute inset-y-0 right-3.5 flex items-center text-gray-400">
                                         <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 stroke-[2.5]" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" /></svg>

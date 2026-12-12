@@ -173,6 +173,7 @@ const AdminCalendarView = () => {
         <div className="col-span-2 bg-[#f4f1eb] border border-[#e8e3d9] p-4 md:p-6 rounded-2xl">
           <h3 className="text-xs font-bold text-gray-500">總營收</h3>
           <p className="mt-1 text-xl md:text-2xl font-black text-[#8c7654] tabular-nums">{totalRevenue}</p>
+          <p className="mt-1 text-xs text-gray-600">僅計入已確認預約</p>
           <p className="mt-1 text-xs text-gray-500 tabular-nums">{startDate} ～ {endDate}</p>
         </div>
         <div className="sm:col-span-2 bg-white border border-gray-100 p-4 md:p-6 rounded-2xl shadow-sm">

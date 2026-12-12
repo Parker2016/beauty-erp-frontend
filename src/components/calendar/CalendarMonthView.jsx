@@ -61,6 +61,7 @@ export default function CalendarMonthView({
                         <span className="font-mono text-[10px]">{formatTaipeiTime(app.start_time)}</span>
                         <span className="truncate max-w-[65px] font-bold">{app.customer?.name || app.customer_name}</span>
                       </div>
+                      <CalendarStatusBadge status={app.status} />
                     </div>
                   );
                 })}
