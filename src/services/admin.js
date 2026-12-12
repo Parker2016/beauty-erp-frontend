@@ -103,6 +103,27 @@ export const adminService = {
     return http.get('admin/appointments-records/');
   },
 
+  getPaginatedAppointmentsWithRecords: async ({
+    provider_id, status, start_date, end_date, page = 1, page_size = 20,
+  } = {}, signal) => {
+    const data = await http.get('admin/appointments-records/paginated/', {
+      params: {
+        page,
+        page_size,
+        ...(provider_id && provider_id !== 'all' ? { provider_id } : {}),
+        ...(status ? { status } : {}),
+        ...(start_date ? { start_date } : {}),
+        ...(end_date ? { end_date } : {}),
+      },
+      signal,
+    });
+    if (!Array.isArray(data?.results) || !Number.isInteger(data.count) || data.count < 0
+      || !Number.isInteger(data.page) || data.page < 1 || !Number.isInteger(data.total_pages) || data.total_pages < 1) {
+      throw new Error('預約列表分頁資料格式錯誤。');
+    }
+    return data;
+  },
+
   getAppointmentWithRecord: (appointmentId, signal) => {
     return http.get(`admin/appointments-records/${appointmentId}/`, { signal });
   },
@@ -209,8 +230,8 @@ export const adminService = {
    * 撈取選單專用的美甲師輕量選項清單 (僅包含 id, name，供服務上架時多選勾選綁定)
    * @returns {Promise<Array>} 簡化版美甲師清單 [{ id: 1, name: 'Zoe' }]
    */
-  getProviderOptions: () => {
-    return http.get('admin/services/provider_options/');
+  getProviderOptions: (signal) => {
+    return http.get('admin/services/provider_options/', { signal });
   },
 
   // =========================================================================

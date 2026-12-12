@@ -483,6 +483,330 @@ describe('JWT 請求與工作階段', () => {
 
   const refreshRequests = () => requests.filter(({ config }) => config.url === 'auth/refresh/');
 
+  const manager = { id: 9, role: 'MANAGER', shop_id: 18 };
+  const paginatedPath = 'admin/appointments-records/paginated/';
+  const providerOptionsPath = 'admin/services/provider_options/';
+
+  const appointmentPage = ({ page = 1, total_pages = 3, count = 41, results = [{ id: 70 }], page_size = 20 } = {}) => ({
+    count, page, page_size, total_pages, next: null, previous: null, results,
+  });
+
+  const startAppointmentManagement = async (testContext, viewer = user) => {
+    const { createAppointmentManagement } = await import('../src/utils/appointmentManagement.js');
+    session.startSession({ user: viewer, access: 'list-access', refresh: 'list-refresh' });
+    const management = createAppointmentManagement(viewer, session.getSession().generation);
+    testContext.after(management.start());
+    return management;
+  };
+
+  const takeRequest = (url = paginatedPath) => {
+    const request = requests.shift();
+    assert.equal(request?.config.url, url);
+    return request;
+  };
+
+  test('分頁服務傳遞條件、頁碼、頁大小與 signal，並回傳完整分頁資料', async () => {
+    const { adminService } = await import('../src/services/admin.js');
+    const controller = new AbortController();
+    const params = {
+      provider_id: 41,
+      status: 'CANCELLED',
+      start_date: '2026-12-01',
+      end_date: '2026-12-12',
+      page: 2,
+      page_size: 30,
+    };
+    const pending = adminService.getPaginatedAppointmentsWithRecords(params, controller.signal);
+    const request = takeRequest();
+    assert.equal(request.config.method, 'get');
+    assert.equal(request.authorization, 'Bearer old-access');
+    assert.equal(request.config.signal, controller.signal);
+    assert.deepEqual(request.config.params, params);
+    const response = {
+      ...appointmentPage(params),
+      next: 'https://example.com/api/admin/appointments-records/paginated/?page=3',
+      previous: 'https://example.com/api/admin/appointments-records/paginated/',
+    };
+    request.respond(response);
+    assert.deepEqual(await pending, response);
+
+    const defaults = adminService.getPaginatedAppointmentsWithRecords({
+      provider_id: 'all', status: '', start_date: '', end_date: null,
+    });
+    const emptyFilterRequest = takeRequest();
+    assert.deepEqual(emptyFilterRequest.config.params, { page: 1, page_size: 20 });
+    emptyFilterRequest.respond(appointmentPage());
+    await defaults;
+
+    const unexpected = adminService.getPaginatedAppointmentsWithRecords();
+    takeRequest().respond([]);
+    await assert.rejects(unexpected, /分頁資料格式錯誤/);
+  });
+
+  test('美甲師隱藏人員選單、略過人員選項請求且列表省略 provider_id', async (t) => {
+    const management = await startAppointmentManagement(t);
+    assert.equal(management.getSnapshot().canManageShop, false);
+    const initial = takeRequest();
+    assert.equal(requests.length, 0);
+    assert.deepEqual(initial.config.params, { page: 1, page_size: 20 });
+    initial.respond(appointmentPage());
+    await setImmediate();
+
+    const pending = management.setFilter('providerId', '99');
+    const request = takeRequest();
+    assert.deepEqual(request.config.params, { page: 1, page_size: 20 });
+    assert.equal(requests.length, 0);
+    request.respond(appointmentPage());
+    await pending;
+
+    const editor = await readFile(new URL('../src/components/AppointmentWithRecordEditor.jsx', import.meta.url), 'utf8');
+    assert.match(editor, /\{canManageShop && \([\s\S]*?<select[\s\S]*?>\s*<option value="">全部人員<\/option>/);
+  });
+
+  test('切換或清除篩選將條件與第 1 頁一起更新', async (t) => {
+    const management = await startAppointmentManagement(t);
+    takeRequest().respond(appointmentPage());
+    await setImmediate();
+    const secondPage = management.goToPage(2);
+    takeRequest().respond(appointmentPage({ page: 2 }));
+    await secondPage;
+
+    const changes = [];
+    const unsubscribe = management.subscribe(() => {
+      const { filters, page } = management.getSnapshot();
+      changes.push({ filters, page });
+    });
+    t.after(unsubscribe);
+    const filter = management.setFilter('status', 'CONFIRMED');
+    assert.equal(changes[0].page, 1);
+    assert.equal(changes[0].filters.status, 'CONFIRMED');
+    const filtered = takeRequest();
+    assert.deepEqual(filtered.config.params, { page: 1, page_size: 20, status: 'CONFIRMED' });
+    filtered.respond(appointmentPage());
+    await filter;
+
+    const thirdPage = management.goToPage(3);
+    takeRequest().respond(appointmentPage({ page: 3 }));
+    await thirdPage;
+    changes.length = 0;
+    const cleared = management.clearFilters();
+    assert.deepEqual(changes[0], {
+      page: 1, filters: { providerId: '', status: '', startDate: '', endDate: '' },
+    });
+    const request = takeRequest();
+    assert.deepEqual(request.config.params, { page: 1, page_size: 20 });
+    request.respond(appointmentPage());
+    await cleared;
+  });
+
+  test('反轉日期中止舊請求並暫停查詢，修正後使用單邊或雙邊日期', async (t) => {
+    const management = await startAppointmentManagement(t);
+    takeRequest().respond(appointmentPage());
+    await setImmediate();
+    const starting = management.setFilter('startDate', '2026-12-12');
+    const old = takeRequest();
+    assert.deepEqual(old.config.params, { page: 1, page_size: 20, start_date: '2026-12-12' });
+
+    await management.setFilter('endDate', '2026-12-11');
+    assert.equal(old.config.signal.aborted, true);
+    assert.equal(requests.length, 0);
+    assert.equal(management.getSnapshot().loading, false);
+    assert.equal(management.getSnapshot().dateError, '結束日期不可早於開始日期。');
+    old.respond(appointmentPage());
+    await starting;
+    assert.equal(management.getSnapshot().dateError, '結束日期不可早於開始日期。');
+
+    const fixed = management.setFilter('endDate', '2026-12-12');
+    const days = takeRequest();
+    assert.deepEqual(days.config.params, {
+      page: 1, page_size: 20, start_date: '2026-12-12', end_date: '2026-12-12',
+    });
+    days.respond(appointmentPage());
+    await fixed;
+    const endOnly = management.setFilter('startDate', '');
+    const ending = takeRequest();
+    assert.deepEqual(ending.config.params, { page: 1, page_size: 20, end_date: '2026-12-12' });
+    ending.respond(appointmentPage());
+    await endOnly;
+    assert.equal(management.getSnapshot().dateError, null);
+  });
+
+  test('編輯及結帳使用當下條件與原頁刷新，越界時直接退到最後有效頁', async (t) => {
+    const management = await startAppointmentManagement(t, manager);
+    takeRequest().respond(appointmentPage());
+    const providers = takeRequest(providerOptionsPath);
+    assert.equal(providers.authorization, 'Bearer list-access');
+    providers.respond([{ id: 41, name: '小安' }]);
+    await setImmediate();
+    assert.equal(management.getSnapshot().canManageShop, true);
+    assert.deepEqual(management.getSnapshot().providers, [{ id: 41, name: '小安' }]);
+
+    for (const [field, value] of Object.entries({
+      providerId: '41', status: 'PENDING', startDate: '2026-12-01', endDate: '2026-12-12',
+    })) {
+      const filter = management.setFilter(field, value);
+      takeRequest().respond(appointmentPage());
+      await filter;
+    }
+    const moved = management.goToPage(3);
+    const thirdPage = takeRequest();
+    const expected = {
+      provider_id: '41', status: 'PENDING', start_date: '2026-12-01', end_date: '2026-12-12',
+      page: 3, page_size: 20,
+    };
+    assert.deepEqual(thirdPage.config.params, expected);
+    thirdPage.respond(appointmentPage({ page: 3 }));
+    await moved;
+
+    const afterSave = management.refreshData();
+    const updated = takeRequest();
+    assert.deepEqual(updated.config.params, expected);
+    updated.respond(appointmentPage({ page: 3, results: [{ id: 70, final_price: 1200 }] }));
+    await afterSave;
+    assert.equal(management.getSnapshot().page, 3);
+    assert.equal(management.getSnapshot().appointments[0].final_price, 1200);
+
+    const afterEdit = management.refreshData();
+    const outOfRange = takeRequest();
+    assert.deepEqual(outOfRange.config.params, expected);
+    outOfRange.reject(404, { code: 'page_out_of_range', count: 20, total_pages: 1 });
+    await setImmediate();
+    const lastValid = takeRequest();
+    assert.deepEqual(lastValid.config.params, { ...expected, page: 1 });
+    lastValid.respond(appointmentPage({ count: 20, total_pages: 1 }));
+    await afterEdit;
+    assert.equal(management.getSnapshot().count, 20);
+    assert.equal(management.getSnapshot().page, 1);
+    assert.equal(requests.length, 0);
+
+    const editor = await readFile(new URL('../src/components/AppointmentWithRecordEditor.jsx', import.meta.url), 'utf8');
+    assert.match(editor, /<AppointmentEditModal[\s\S]*?onRefresh=\{refreshData\}/);
+  });
+
+  test('遇到空末頁會逐頁往前，全部清空就回第 1 頁', async (t) => {
+    const management = await startAppointmentManagement(t);
+    takeRequest().respond(appointmentPage());
+    await setImmediate();
+    const moved = management.goToPage(3);
+    takeRequest().respond(appointmentPage({ page: 3 }));
+    await moved;
+
+    const refreshed = management.refreshData();
+    takeRequest().respond(appointmentPage({ page: 3, results: [] }));
+    await setImmediate();
+    const previous = takeRequest();
+    assert.equal(previous.config.params.page, 2);
+    previous.respond(appointmentPage({ page: 2, total_pages: 2, count: 21 }));
+    await refreshed;
+    assert.equal(management.getSnapshot().page, 2);
+
+    const cleared = management.refreshData();
+    takeRequest().respond(appointmentPage({ page: 2, count: 0, total_pages: 1, results: [] }));
+    await setImmediate();
+    const first = takeRequest();
+    assert.equal(first.config.params.page, 1);
+    first.respond(appointmentPage({ count: 0, total_pages: 1, results: [] }));
+    await cleared;
+    const { page, count, totalPages, appointments } = management.getSnapshot();
+    assert.deepEqual({ page, count, totalPages, appointments }, { page: 1, count: 0, totalPages: 1, appointments: [] });
+    assert.equal(requests.length, 0);
+  });
+
+  test('列表查詢失敗可用當前條件重試，人員選單獨立取消及重試', async (t) => {
+    const management = await startAppointmentManagement(t, manager);
+    takeRequest().respond(appointmentPage());
+    const firstProviders = takeRequest(providerOptionsPath);
+    firstProviders.reject(500, { detail: '人員查詢失敗' });
+    await setImmediate();
+    assert.equal(management.getSnapshot().providersError, '人員查詢失敗');
+    assert.equal(management.getSnapshot().error, null);
+
+    const filter = management.setFilter('status', 'CANCELLED');
+    const failed = takeRequest();
+    failed.reject(503, { detail: '列表查詢失敗' });
+    await filter;
+    assert.equal(management.getSnapshot().error, '列表查詢失敗');
+    assert.equal(management.getSnapshot().filters.status, 'CANCELLED');
+
+    const retried = management.refreshData();
+    const listing = takeRequest();
+    assert.deepEqual(listing.config.params, failed.config.params);
+    const firstRetry = management.retryProviders();
+    const slowProviders = takeRequest(providerOptionsPath);
+    const secondRetry = management.retryProviders();
+    const currentProviders = takeRequest(providerOptionsPath);
+    assert.equal(slowProviders.config.signal.aborted, true);
+    assert.equal(listing.config.signal.aborted, false);
+    currentProviders.respond([{ id: 41, name: '小安' }]);
+    await secondRetry;
+    slowProviders.respond([{ id: 99, name: '舊人員' }]);
+    await firstRetry;
+    assert.deepEqual(management.getSnapshot().providers, [{ id: 41, name: '小安' }]);
+    assert.equal(management.getSnapshot().providersError, null);
+    listing.respond(appointmentPage());
+    await retried;
+    assert.equal(management.getSnapshot().error, null);
+    assert.equal(management.getSnapshot().loading, false);
+  });
+
+  test('舊列表回應與錯誤不覆蓋最新結果，切換工作階段後忽略舊回應', async (t) => {
+    const management = await startAppointmentManagement(t, manager);
+    const oldPage = takeRequest();
+    const oldProviders = takeRequest(providerOptionsPath);
+    const oldFilter = management.setFilter('status', 'PENDING');
+    const oldFiltered = takeRequest();
+    const current = management.setFilter('status', 'CONFIRMED');
+    const active = takeRequest();
+    assert.equal(oldPage.config.signal.aborted, true);
+    assert.equal(oldFiltered.config.signal.aborted, true);
+    assert.equal(oldProviders.config.signal.aborted, false);
+    active.respond(appointmentPage({ results: [{ id: 71 }] }));
+    await current;
+    oldPage.respond(appointmentPage({ results: [{ id: 12 }] }));
+    oldFiltered.reject(500, { detail: '上一個篩選的錯誤' });
+    await oldFilter;
+    assert.deepEqual(management.getSnapshot().appointments, [{ id: 71 }]);
+    assert.equal(management.getSnapshot().error, null);
+
+    const reloading = management.refreshData();
+    const oldSessionPage = takeRequest();
+    const oldState = management.getSnapshot();
+    const nextManagement = await startAppointmentManagement(t);
+    const newSessionPage = takeRequest();
+    newSessionPage.respond(appointmentPage({ results: [{ id: 89 }] }));
+    oldSessionPage.respond(appointmentPage({ results: [{ id: 31 }] }));
+    oldProviders.respond([{ id: 41, name: '上一個帳號的人員' }]);
+    await reloading;
+    await setImmediate();
+    assert.equal(management.getSnapshot(), oldState);
+    assert.deepEqual(nextManagement.getSnapshot().appointments, [{ id: 89 }]);
+  });
+
+  test('卸載時中止列表及人員請求，越界回應也不會無限重查', async (t) => {
+    const { createAppointmentManagement } = await import('../src/utils/appointmentManagement.js');
+    const unmounted = createAppointmentManagement(manager, session.getSession().generation);
+    const stop = unmounted.start();
+    const initial = takeRequest();
+    const providers = takeRequest(providerOptionsPath);
+    stop();
+    assert.equal(initial.config.signal.aborted, true);
+    assert.equal(providers.config.signal.aborted, true);
+    initial.respond(appointmentPage());
+    providers.respond([]);
+
+    const management = await startAppointmentManagement(t);
+    takeRequest().respond(appointmentPage());
+    await setImmediate();
+    const moved = management.goToPage(2);
+    takeRequest().respond(appointmentPage({ page: 2 }));
+    await moved;
+    const reload = management.refreshData();
+    takeRequest().reject(404, { code: 'page_out_of_range', total_pages: 2, detail: '頁碼超出範圍。' });
+    await reload;
+    assert.equal(requests.length, 0);
+    assert.equal(management.getSnapshot().error, '頁碼超出範圍。');
+  });
+
   test('批次排序防連點，寫入失敗保留原列表，成功才重新查詢', async () => {
     const { adminService } = await import('../src/services/admin.js');
     const original = [{ ...handService, sort_order: 0 }, { ...anotherHandService, sort_order: 0 }];

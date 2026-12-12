@@ -1,46 +1,25 @@
-// src/hooks/useAppointmentManagement.js
-import { useState, useEffect, useCallback } from 'react';
-import { adminService } from '../services/admin';
-import { getApiErrorMessage } from '../utils/error';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { createAppointmentManagement } from '../utils/appointmentManagement.js';
+import { getSession, subscribeSession } from '../utils/session.js';
 
 export const useAppointmentManagement = () => {
-  const [appointments, setAppointments] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const { user, generation } = useSyncExternalStore(subscribeSession, getSession);
+  const management = useMemo(() => createAppointmentManagement(user, generation), [user, generation]);
+  const state = useSyncExternalStore(management.subscribe, management.getSnapshot);
+  const [editing, setEditing] = useState(null);
+  const currentEditing = editing?.management === management ? editing : null;
 
-  // 控制彈窗與當前編輯中的預約
-  const [editingApp, setEditingApp] = useState(null);
-
-  // 撈取資料大腦
-  const loadAppointments = useCallback(() => adminService.getAppointmentsWithRecords()
-    .then(data => {
-      setAppointments(data);
-      setError(null);
-    })
-    .catch(err => setError(getApiErrorMessage(err, '無法載入預約與施作紀錄，請稍後再試。')))
-    .finally(() => setLoading(false)), []);
-
-  useEffect(() => {
-    loadAppointments();
-  }, [loadAppointments]);
-
-  const openEditModal = (app) => {
-    setEditingApp(app);
-  };
-
-  const refreshData = () => {
-    setLoading(true);
-    setError(null);
-    return loadAppointments();
-  };
+  useEffect(() => management.start(), [management]);
 
   return {
-    appointments,
-    loading,
-    error,
-    editingApp,
-    setEditingApp,
-    openEditModal,
-    refreshData
+    ...state,
+    editingApp: currentEditing?.appointment ?? null,
+    openEditModal: (appointment) => setEditing({ management, appointment }),
+    closeEditModal: () => setEditing(current => current === currentEditing ? null : current),
+    setFilter: management.setFilter,
+    clearFilters: management.clearFilters,
+    goToPage: management.goToPage,
+    refreshData: management.refreshData,
+    retryProviders: management.retryProviders,
   };
 };
