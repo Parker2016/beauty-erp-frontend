@@ -1,9 +1,8 @@
 // src/components/AdminCalendarView.jsx
 import { useMemo, useState } from 'react';
 import { useAdminDashboard } from '../hooks/useAdminDashboard';
-import { useAuth } from '../hooks/useAuth';
-import { getDashboardPeriodMetrics } from '../utils/adminDashboard';
-import { getAdminPermissions } from '../utils/adminPermissions';
+import { getCalendarProviderLabel, getDashboardPeriodMetrics } from '../utils/adminDashboard';
+import { canEditCalendarAppointment } from '../utils/adminPermissions';
 import { addCalendarMonths, formatDateKey, getTaipeiDate } from '../utils/taipeiDate';
 import AppointmentEditModal from './AppointmentEditModal';
 import CalendarAppointmentDetails from './calendar/CalendarAppointmentDetails';
@@ -25,13 +24,14 @@ const RevenueBreakdown = ({ title, entries }) => (
 );
 
 const AdminCalendarView = () => {
-  const { user } = useAuth();
-  const { canManageShop } = getAdminPermissions(user);
   const {
-    stats, startDate, endDate, appointments, loading, error,
+    user, staffProviderId,
+    stats, startDate, endDate, appointments, calendarLoading, statsLoading,
+    calendarError, statsError, providerError,
     viewMode, setViewMode, currentDate,
     weekDays, monthDays,
     selectedAppointment, setSelectedAppointment,
+    editingAppointment, openEditModal, closeEditModal,
     navigateDate,
     refreshData,
     exportAppointments, isExporting, exportError,
@@ -40,14 +40,12 @@ const AdminCalendarView = () => {
     setSelectedProviderId
   } = useAdminDashboard();
   const { totalRevenue, paymentBreakdown, serviceBreakdown, counts } = getDashboardPeriodMetrics(stats);
+  const isStaff = Boolean(staffProviderId);
 
   // 週視圖手機頁籤索引
   const [mobileWeekSelection, setMobileWeekSelection] = useState(null);
   // 月視圖手機選取的日期 (預設為今天)
   const [mobileMonthSelection, setSelectedMobileMonthDate] = useState(null);
-  // 編輯彈窗開關
-  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
-
   const today = getTaipeiDate();
   const todayStr = today.toDateString();
   const visibleMonth = formatDateKey(currentDate).slice(0, 7);
@@ -72,10 +70,6 @@ const AdminCalendarView = () => {
   }, [appointments]);
   const getAppointmentsForDay = (date) => date ? appointmentsByDay.get(formatDateKey(date)) ?? [] : [];
 
-  if (loading && appointments.length === 0 && weekDays.length === 0) {
-    return <div className="text-center py-20 text-sm text-gray-400 font-medium">行事曆同步中...</div>;
-  }
-
   return (
     <div className="animate-fade-in text-left">
       {/* ================= 1. 頂部控制項 (人員篩選 + 視圖切換 + 日期導航) ================= */}
@@ -91,19 +85,14 @@ const AdminCalendarView = () => {
           <select
             value={selectedProviderId}
             onChange={(e) => setSelectedProviderId(e.target.value)}
-            disabled={!canManageShop}
+            aria-label="日曆人員"
             className="px-3 py-2 text-xs font-bold border border-gray-200 rounded-xl bg-white shadow-sm focus:border-black focus:outline-none disabled:bg-gray-100 disabled:text-gray-500 disabled:cursor-not-allowed"
           >
-            {canManageShop ? (
-              <>
-                <option value="all">全店總覽</option>
-                {providers.map(p => (
-                  <option key={p.id} value={p.id}>{p.name}</option>
-                ))}
-              </>
-            ) : (
-              <option value={selectedProviderId}>本人</option>
-            )}
+            {isStaff && <option value={staffProviderId}>本人</option>}
+            <option value="all">{isStaff ? '全部人員' : '全店總覽'}</option>
+            {providers.filter(provider => provider.id !== staffProviderId).map(provider => (
+              <option key={provider.id} value={provider.id}>{getCalendarProviderLabel(provider)}</option>
+            ))}
           </select>
 
           {/* 視圖切換開關 (月視圖 / 週視圖) */}
@@ -147,16 +136,16 @@ const AdminCalendarView = () => {
             <button
               type="button"
               onClick={() => exportAppointments()}
-              disabled={isExporting}
+              disabled={isExporting || !exportAppointments}
               className="px-3 py-2 rounded-xl bg-[#8c7654] text-white text-xs font-bold whitespace-nowrap hover:bg-[#746044] disabled:opacity-60"
             >
-              {isExporting ? '匯出中…' : '匯出總表'}
+              {isExporting ? '匯出中…' : isStaff ? '匯出本人預約' : '匯出總表'}
             </button>
             <button
               type="button"
-              aria-label="下載 CSV 總表"
+              aria-label={isStaff ? '下載本人預約 CSV' : '下載 CSV 總表'}
               onClick={() => exportAppointments('csv')}
-              disabled={isExporting}
+              disabled={isExporting || !exportAppointments}
               className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-gray-700 text-xs font-bold hover:bg-gray-50 disabled:opacity-60"
             >
               CSV
@@ -165,38 +154,44 @@ const AdminCalendarView = () => {
         </div>
       </header>
 
-      {error && <p role="alert" className="mb-4 p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{error}</p>}
+      {[calendarError, statsError, providerError].filter(Boolean).map(message => (
+        <p key={message} role="alert" className="mb-4 p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{message}</p>
+      ))}
       {exportError && <p role="alert" className="mb-4 p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{exportError}</p>}
 
       {/* ================= 2. 營收指標列 ================= */}
-      <section aria-label="區間營運統計" aria-busy={loading} className="grid grid-cols-2 sm:grid-cols-6 gap-3 md:gap-5 mb-6">
+      <section aria-label={isStaff ? '個人營運統計' : '區間營運統計'} aria-busy={statsLoading} className="grid grid-cols-2 sm:grid-cols-6 gap-3 md:gap-5 mb-6">
         <div className="col-span-2 bg-[#f4f1eb] border border-[#e8e3d9] p-4 md:p-6 rounded-2xl">
-          <h3 className="text-xs font-bold text-gray-500">總營收</h3>
-          <p className="mt-1 text-xl md:text-2xl font-black text-[#8c7654] tabular-nums">{totalRevenue}</p>
-          <p className="mt-1 text-xs text-gray-600">僅計入已確認預約</p>
+          <h3 className="text-xs font-bold text-gray-500">{isStaff ? '個人營收（僅計入已確認預約）' : '總營收'}</h3>
+          <p className="mt-1 text-xl md:text-2xl font-black text-[#8c7654] tabular-nums">{stats ? totalRevenue : '—'}</p>
+          {!isStaff && <p className="mt-1 text-xs text-gray-600">僅計入已確認預約</p>}
           <p className="mt-1 text-xs text-gray-500 tabular-nums">{startDate} ～ {endDate}</p>
         </div>
         <div className="sm:col-span-2 bg-white border border-gray-100 p-4 md:p-6 rounded-2xl shadow-sm">
-          <h3 className="text-xs font-bold text-gray-500">區間總預約</h3>
-          <p className="mt-1 text-xl md:text-2xl font-black text-gray-900 tabular-nums">{counts.total} 筆</p>
+          <h3 className="text-xs font-bold text-gray-500">{isStaff ? '個人區間預約' : '區間總預約'}</h3>
+          <p className="mt-1 text-xl md:text-2xl font-black text-gray-900 tabular-nums">{stats ? `${counts.total} 筆` : '—'}</p>
         </div>
         <div className="sm:col-span-2 bg-white border border-gray-100 p-4 md:p-6 rounded-2xl shadow-sm">
-          <h3 className="text-xs font-bold text-gray-500">待確認 / 已確認</h3>
+          <h3 className="text-xs font-bold text-gray-500">{isStaff ? '個人已確認預約' : '待確認 / 已確認'}</h3>
           <p className="mt-1 text-xl md:text-2xl font-black text-amber-600 tabular-nums">
-            {counts.pending} <span className="text-gray-300 font-light text-lg">/</span> <span className="text-emerald-600">{counts.confirmed}</span>
+            {stats ? (
+              isStaff ? `${counts.confirmed} 筆` : (
+                <>{counts.pending} <span className="text-gray-300 font-light text-lg">/</span> <span className="text-emerald-600">{counts.confirmed}</span></>
+              )
+            ) : '—'}
           </p>
         </div>
-        <RevenueBreakdown title="依收款方式" entries={paymentBreakdown} />
-        <RevenueBreakdown title="依服務分類" entries={serviceBreakdown} />
+        {stats && <RevenueBreakdown title="依收款方式" entries={paymentBreakdown} />}
+        {stats && <RevenueBreakdown title="依服務分類" entries={serviceBreakdown} />}
       </section>
 
       {/* ================= 3. 主工作區 ================= */}
       <div className="flex flex-col lg:flex-row gap-6 items-start">
 
         {/* 左側：核心行事曆容器 */}
-        <div className="flex-1 w-full bg-white border border-gray-100 rounded-2xl md:rounded-3xl p-4 md:p-6 shadow-sm">
-
-          {viewMode === 'month' && (
+        <div aria-busy={calendarLoading} className="flex-1 w-full bg-white border border-gray-100 rounded-2xl md:rounded-3xl p-4 md:p-6 shadow-sm">
+          {calendarLoading && <p role="status" className="py-12 text-center text-xs text-gray-500">行事曆同步中…</p>}
+          {!calendarLoading && !calendarError && viewMode === 'month' && (
             <CalendarMonthView
               monthDays={monthDays}
               todayStr={todayStr}
@@ -207,7 +202,7 @@ const AdminCalendarView = () => {
               onSelectAppointment={setSelectedAppointment}
             />
           )}
-          {viewMode === 'week' && (
+          {!calendarLoading && !calendarError && viewMode === 'week' && (
             <CalendarWeekView
               weekDays={weekDays}
               todayStr={todayStr}
@@ -224,7 +219,7 @@ const AdminCalendarView = () => {
           <CalendarAppointmentDetails
             selectedAppointment={selectedAppointment}
             onClose={() => setSelectedAppointment(null)}
-            onEdit={() => setIsEditModalOpen(true)}
+            onEdit={canEditCalendarAppointment(user, selectedAppointment) ? () => openEditModal(selectedAppointment) : undefined}
           />
         )}
 
@@ -234,11 +229,11 @@ const AdminCalendarView = () => {
 
       </div>
 
-      {isEditModalOpen && (
+      {editingAppointment && (
         <AppointmentEditModal
           isOpen={true}
-          appointment={selectedAppointment}
-          onClose={() => setIsEditModalOpen(false)}
+          appointment={editingAppointment}
+          onClose={closeEditModal}
           onRefresh={refreshData}
         />
       )}

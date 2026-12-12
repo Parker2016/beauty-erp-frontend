@@ -69,10 +69,16 @@ export const adminService = {
    * @param {string} startDate - 開始日期 (格式：'YYYY-MM-DD')
    * @param {string} endDate - 結束日期 (格式：'YYYY-MM-DD')
    * @param {string|number} [providerId='all'] - 美甲師 ID (選填，預設 'all')
+   * @param {{availability?: boolean, signal?: AbortSignal}} [options] - 員工占用視角與取消訊號
    * @returns {Promise<Array>} 預約卡片清單
    */
-  getCalendarAppointments: (startDate, endDate, providerId = 'all') =>
-    http.get('admin/calendar/', { params: dashboardParams(startDate, endDate, providerId) }),
+  getCalendarAppointments: (startDate, endDate, providerId = 'all', { availability = false, signal } = {}) =>
+    http.get('admin/calendar/', {
+      params: availability
+        ? { start_date: startDate, end_date: endDate, provider_id: providerId, view: 'availability' }
+        : dashboardParams(startDate, endDate, providerId),
+      signal,
+    }),
 
   /**
    * 取得指定日期區間的營收與預約指標
@@ -81,13 +87,8 @@ export const adminService = {
    * @param {string|number} [providerId='all'] - 美甲師 ID (選填，預設 'all')
    * @returns {Promise<Object>} 營收統計數據物件
    */
-  getDashboardStats: (startDate, endDate, providerId = 'all') =>
-    http.get('admin/stats/', { params: dashboardParams(startDate, endDate, providerId) }),
-
-  getDashboardData: (startDate, endDate, providerId) => Promise.all([
-    adminService.getCalendarAppointments(startDate, endDate, providerId),
-    adminService.getDashboardStats(startDate, endDate, providerId)
-  ]),
+  getDashboardStats: (startDate, endDate, providerId = 'all', signal) =>
+    http.get('admin/stats/', { params: dashboardParams(startDate, endDate, providerId), signal }),
 
   exportAppointments,
 
@@ -227,11 +228,14 @@ export const adminService = {
   },
 
   /**
-   * 撈取選單專用的美甲師輕量選項清單 (僅包含 id, name，供服務上架時多選勾選綁定)
+   * 取得選單專用的人員清單。日曆模式額外回傳 is_manager。
    * @returns {Promise<Array>} 簡化版美甲師清單 [{ id: 1, name: 'Zoe' }]
    */
-  getProviderOptions: (signal) => {
-    return http.get('admin/services/provider_options/', { signal });
+  getProviderOptions: (signal, { availability = false } = {}) => {
+    return http.get('admin/services/provider_options/', {
+      signal,
+      params: availability ? { view: 'availability' } : undefined,
+    });
   },
 
   // =========================================================================

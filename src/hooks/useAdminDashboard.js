@@ -1,33 +1,22 @@
 // src/hooks/useAdminDashboard.js
 import { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
-import { adminService } from '../services/admin'; 
-import { useAuth } from './useAuth';
-import { getDashboardDateRange } from '../utils/adminDashboard';
+import { getCalendarEventKey, getDashboardDateRange } from '../utils/adminDashboard';
+import { createAdminDashboardRequests } from '../utils/adminDashboardRequests';
 import { getAdminPermissions } from '../utils/adminPermissions';
-import { getApiErrorMessage } from '../utils/error';
 import { getSession, subscribeSession } from '../utils/session';
 import { addCalendarDays, addCalendarMonths, getCalendarWeek, getTaipeiDate } from '../utils/taipeiDate';
 
 const emptyAppointments = [];
-const getSessionGeneration = () => getSession().generation;
+const emptyProviders = [];
 
 export const useAdminDashboard = () => {
-  const { user } = useAuth();
-  const { canAccessBackOffice, canManageShop, shopId, staffProviderId } = getAdminPermissions(user);
-  const [result, setResult] = useState(null);
-  const [refreshCount, setRefreshCount] = useState(0);
-  const [exportState, setExportState] = useState(null);
-  const generation = useSyncExternalStore(subscribeSession, getSessionGeneration);
-  const currentExport = exportState?.generation === generation ? exportState : null;
-  
-  const [providers, setProviders] = useState([]);
-  const [providerError, setProviderError] = useState(null);
+  const { user, generation } = useSyncExternalStore(subscribeSession, getSession, getSession);
+  const { canAccessBackOffice, staffProviderId } = getAdminPermissions(user);
+  const dashboard = useMemo(() => createAdminDashboardRequests(user, generation), [user, generation]);
+  const state = useSyncExternalStore(dashboard.subscribe, dashboard.getSnapshot, dashboard.getSnapshot);
 
   // 視圖模式：預設為月視圖 ('month' | 'week')
   const [viewMode, setViewMode] = useState('month');
-
-  const [managerProviderId, setSelectedProviderId] = useState('all');
-  const selectedProviderId = canManageShop ? managerProviderId : String(staffProviderId ?? '');
 
   const [currentDate, setCurrentDate] = useState(getTaipeiDate);
   const [selection, setSelection] = useState(null);
@@ -51,99 +40,59 @@ export const useAdminDashboard = () => {
     return days;
   }, [currentDate]);
 
-  // 初始化載入美甲師清單
-  useEffect(() => {
-    if (!canManageShop) return;
-    let active = true;
-    const fetchProviders = async () => {
-      try {
-        const list = await adminService.getProviders(shopId);
-        if (active) setProviders(list);
-      } catch (error) {
-        if (active) setProviderError(getApiErrorMessage(error, '無法載入美甲師清單。'));
-      }
-    };
-    fetchProviders();
-    return () => { active = false; };
-  }, [canManageShop, shopId]);
-
-  // 刷新核心數據（自動切換 月/週 請求區間）
   const { startDate, endDate } = getDashboardDateRange(viewMode, currentDate, weekDays);
-  const query = useMemo(() => ({
-    startDate, endDate, shopId, providerId: selectedProviderId, refreshCount
-  }), [startDate, endDate, shopId, selectedProviderId, refreshCount]);
-
+  useEffect(() => dashboard.start(), [dashboard]);
   useEffect(() => {
-    if (!canAccessBackOffice) return;
-    let active = true;
-    const fetchDashboardData = async () => {
-      const { startDate, endDate, providerId } = query;
-      try {
-        const [appointments, stats] = await adminService.getDashboardData(startDate, endDate, providerId);
-        if (active) setResult({ query, appointments, stats });
-      } catch (error) {
-        if (active) setResult({ query, error: getApiErrorMessage(error, '無法載入後台數據，請稍後再試。') });
-      }
-    };
-    fetchDashboardData();
-    return () => { active = false; };
-  }, [canAccessBackOffice, query]);
+    dashboard.setDateRange(startDate, endDate);
+  }, [dashboard, startDate, endDate]);
 
   // 智慧預選：當預約資料更新時保持或選擇第一筆
-  const currentResult = result?.query === query ? result : null;
-  const appointments = currentResult?.appointments ?? emptyAppointments;
-  const defaultAppointment = selection?.appointments !== appointments && window.innerWidth >= 1024 ? appointments[0] : null;
-  const selectedAppointment = appointments.find(app => app.id === selection?.id) ?? defaultAppointment ?? null;
-  const setSelectedAppointment = (appointment) => setSelection({ id: appointment?.id, appointments });
+  const matchesRange = startDate === state.startDate && endDate === state.endDate;
+  const appointments = (matchesRange && state.calendar.data) || emptyAppointments;
+  const currentSelection = selection?.dashboard === dashboard ? selection : null;
+  const defaultAppointment = currentSelection?.appointments !== appointments && globalThis.window?.innerWidth >= 1024
+    ? appointments[0]
+    : null;
+  const selectedEvent = currentSelection?.key == null
+    ? null
+    : appointments.find(app => getCalendarEventKey(app) === currentSelection.key);
+  const selectedAppointment = selectedEvent ?? defaultAppointment ?? null;
+  const setSelectedAppointment = (appointment) => setSelection({ dashboard, key: getCalendarEventKey(appointment), appointments });
 
   // 4. 智慧切換日期：依據當前模式切換月或週
   const navigateDate = (direction) => {
     setCurrentDate(prev => viewMode === 'month' ? addCalendarMonths(prev, direction) : addCalendarDays(prev, direction * 7));
   };
 
-  const navigateWeek = (direction) => navigateDate(direction);
-
-  const exportAppointments = async (fileFormat = 'xlsx') => {
-    if (!canAccessBackOffice || currentExport?.loading || generation !== getSessionGeneration()) return;
-    setExportState({ generation, loading: true });
-    try {
-      await adminService.exportAppointments({
-        start_date: startDate,
-        end_date: endDate,
-        provider_id: selectedProviderId,
-        file_format: fileFormat
-      });
-      if (generation === getSessionGeneration()) setExportState(null);
-    } catch (error) {
-      if (generation === getSessionGeneration()) {
-        setExportState({ generation, error: getApiErrorMessage(error, '無法匯出預約總表，請稍後再試。') });
-      }
-    }
-  };
-
   return {
-    stats: currentResult?.stats,
+    user,
+    staffProviderId,
+    stats: matchesRange ? state.stats.data : undefined,
     startDate,
     endDate,
     appointments,
-    loading: canAccessBackOffice && currentResult === null,
-    error: currentResult?.error || providerError,
-    exportAppointments,
-    isExporting: Boolean(currentExport?.loading),
-    exportError: currentExport?.error,
+    calendarLoading: canAccessBackOffice && (!matchesRange || Boolean(state.calendar.loading)),
+    statsLoading: canAccessBackOffice && (!matchesRange || Boolean(state.stats.loading)),
+    calendarError: matchesRange ? state.calendar.error : undefined,
+    statsError: matchesRange ? state.stats.error : undefined,
+    providerError: state.providers.error,
+    exportAppointments: matchesRange ? dashboard.exportAppointments : undefined,
+    isExporting: Boolean(state.exportState.loading),
+    exportError: state.exportState.error,
     viewMode,
     setViewMode,
     currentDate,
-    setCurrentDate,
     weekDays,
     monthDays,
     selectedAppointment,
     setSelectedAppointment,
-    providers,
-    selectedProviderId,
-    setSelectedProviderId,
+    editingAppointment: state.editing?.appointment,
+    openEditModal: dashboard.openEditModal,
+    closeEditModal: () => dashboard.closeEditModal(state.editing),
+    providers: state.providers.data ?? emptyProviders,
+    selectedProviderId: state.selectedProviderId,
+    setSelectedProviderId: dashboard.setSelectedProviderId,
     navigateDate,
-    navigateWeek,
-    refreshData: () => setRefreshCount(count => count + 1)
+    refreshData: dashboard.refreshData,
   };
 };

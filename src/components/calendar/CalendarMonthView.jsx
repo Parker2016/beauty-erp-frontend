@@ -1,4 +1,6 @@
 import { formatTaipeiTime } from '../../utils/taipeiDate';
+import { getCalendarEventKey } from '../../utils/adminDashboard';
+import CalendarBusyCard from './CalendarBusyCard';
 import CalendarStatusBadge from './CalendarStatusBadge';
 import { getAppointmentLineName } from './getAppointmentLineName';
 
@@ -6,6 +8,7 @@ export default function CalendarMonthView({
   monthDays, todayStr, getAppointmentsForDay, selectedAppointment,
   selectedMobileMonthDate, onSelectDate, onSelectAppointment
 }) {
+  const selectedDayEvents = getAppointmentsForDay(selectedMobileMonthDate);
   return (
     <div>
       {/* 星期排頭 (電腦/平板) */}
@@ -46,10 +49,14 @@ export default function CalendarMonthView({
               {/* 當天預約卡片堆疊 */}
               <div className="flex-1 space-y-1 overflow-y-auto max-h-[85px] pr-0.5">
                 {dayApps.map(app => {
-                  const isSelected = selectedAppointment?.id === app.id;
+                  const key = getCalendarEventKey(app);
+                  const isSelected = getCalendarEventKey(selectedAppointment) === key;
+                  if (app.kind === 'busy') {
+                    return <CalendarBusyCard key={key} event={app} selected={isSelected} onSelect={onSelectAppointment} />;
+                  }
                   return (
                     <div
-                      key={app.id}
+                      key={key}
                       onClick={(e) => { e.stopPropagation(); onSelectAppointment(app); }}
                       className={`p-1.5 rounded-lg text-left cursor-pointer transition-all active:scale-95 text-[11px] border ${
                         isSelected
@@ -112,16 +119,20 @@ export default function CalendarMonthView({
               📅 {selectedMobileMonthDate ? `${selectedMobileMonthDate.getMonth() + 1}月${selectedMobileMonthDate.getDate()}日` : '今日'} 預約排程
             </h4>
             <span className="text-[11px] text-gray-400 font-bold">
-              共 {getAppointmentsForDay(selectedMobileMonthDate).length} 筆
+              共 {selectedDayEvents.length} {selectedDayEvents.some(event => event.kind === 'busy') ? '個時段' : '筆'}
             </span>
           </div>
 
           <div className="space-y-2">
-            {getAppointmentsForDay(selectedMobileMonthDate).map(app => {
+            {selectedDayEvents.map(app => {
+              const key = getCalendarEventKey(app);
+              if (app.kind === 'busy') {
+                return <CalendarBusyCard key={key} event={app} selected={getCalendarEventKey(selectedAppointment) === key} onSelect={onSelectAppointment} />;
+              }
               const lineName = getAppointmentLineName(app);
               return (
                 <div
-                  key={app.id}
+                  key={key}
                   onClick={() => onSelectAppointment(app)}
                   className="p-3.5 bg-white border border-gray-100 rounded-xl shadow-sm flex items-center justify-between active:scale-98 transition-all"
                 >
@@ -147,9 +158,9 @@ export default function CalendarMonthView({
                 </div>
               );
             })}
-            {getAppointmentsForDay(selectedMobileMonthDate).length === 0 && (
+            {selectedDayEvents.length === 0 && (
               <div className="py-8 text-center text-gray-300 text-xs bg-gray-50 rounded-xl border border-dashed border-gray-100">
-                🎉 這天完全沒有預約排程
+                這天沒有預約占用
               </div>
             )}
           </div>

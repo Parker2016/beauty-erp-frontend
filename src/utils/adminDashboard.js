@@ -1,4 +1,14 @@
-import { addCalendarDays, addCalendarMonths, formatDateKey } from './taipeiDate.js';
+import { addCalendarDays, addCalendarMonths, formatDateKey, formatTaipeiDateTimeInput } from './taipeiDate.js';
+
+export const getCalendarEventKey = event => event?.kind === 'busy' ? event.event_key : event?.id;
+
+export const getCalendarProviderLabel = provider => provider.is_manager ? `${provider.name}（店長）` : provider.name;
+
+export const getBusyTimeRange = ({ start_time, end_time }) => {
+  const [startDate, start] = formatTaipeiDateTimeInput(start_time).split('T');
+  const [endDate, end] = formatTaipeiDateTimeInput(end_time).split('T');
+  return `${start} ～ ${startDate === endDate ? '' : '次日 '}${end}`;
+};
 
 export const getDashboardDateRange = (viewMode, currentDate, weekDays) => {
   const isMonth = viewMode === 'month';
