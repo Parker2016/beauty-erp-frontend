@@ -1,19 +1,120 @@
 // src/components/AppointmentWithRecordEditor.jsx
+import { useId } from 'react';
 import { useAppointmentManagement } from '../hooks/useAppointmentManagement';
+import { APPOINTMENT_STATUSES } from '../utils/appointmentStatus';
 import AppointmentEditModal from './AppointmentEditModal';
 import CalendarStatusBadge from './calendar/CalendarStatusBadge';
 
-const AppointmentWithRecordEditor = () => {
-  const {
-    appointments, loading, error, editingApp, setEditingApp, openEditModal, refreshData
-  } = useAppointmentManagement();
+const filterFieldClass = 'mt-1 min-h-10 w-full min-w-0 rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 disabled:bg-gray-50 disabled:text-gray-400';
+const secondaryButtonClass = 'min-h-10 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-50 disabled:opacity-40 disabled:hover:bg-white';
 
-  if (loading && appointments.length === 0) return <div className="text-center py-12 text-sm text-gray-400 font-medium bg-[#fcfbfa]">資料同步中...</div>;
+const AppointmentFilters = ({
+  filters, canManageShop, providers, providersLoading, providersError, dateError,
+  setFilter, clearFilters, retryProviders,
+}) => {
+  const dateErrorId = useId();
+
+  return (
+    <div role="group" aria-label="篩選預約" className="grid grid-cols-1 items-start gap-3 rounded-2xl bg-gray-50 p-3 sm:grid-cols-2 xl:grid-cols-4">
+      {canManageShop && (
+        <div>
+          <label className="block text-xs font-bold text-gray-700">
+            人員
+            <select
+              className={filterFieldClass}
+              value={filters.providerId}
+              disabled={providersLoading || Boolean(providersError)}
+              onChange={event => setFilter('providerId', event.target.value)}
+            >
+              <option value="">全部人員</option>
+              {providers.map(provider => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
+            </select>
+          </label>
+          {providersLoading && <p role="status" className="mt-1 text-xs text-gray-500">載入人員中…</p>}
+          {providersError && (
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-red-700">
+              <span role="alert">{providersError}</span>
+              <button type="button" className="py-1 font-bold underline" onClick={retryProviders}>重試載入人員</button>
+            </div>
+          )}
+        </div>
+      )}
+      <label className="block text-xs font-bold text-gray-700">
+        預約狀態
+        <select className={filterFieldClass} value={filters.status} onChange={event => setFilter('status', event.target.value)}>
+          <option value="">全部狀態</option>
+          {Object.entries(APPOINTMENT_STATUSES).map(([status, { label }]) => <option key={status} value={status}>{label}</option>)}
+        </select>
+      </label>
+      <label className="block text-xs font-bold text-gray-700">
+        開始日期
+        <input
+          type="date"
+          className={filterFieldClass}
+          value={filters.startDate}
+          onChange={event => setFilter('startDate', event.target.value)}
+          aria-invalid={Boolean(dateError)}
+          aria-describedby={dateError ? dateErrorId : undefined}
+        />
+      </label>
+      <label className="block text-xs font-bold text-gray-700">
+        結束日期
+        <input
+          type="date"
+          className={filterFieldClass}
+          value={filters.endDate}
+          onChange={event => setFilter('endDate', event.target.value)}
+          aria-invalid={Boolean(dateError)}
+          aria-describedby={dateError ? dateErrorId : undefined}
+        />
+      </label>
+      <div className="col-span-full flex flex-wrap items-center justify-between gap-2">
+        {dateError && <p id={dateErrorId} role="alert" className="text-xs font-bold text-red-700">{dateError}</p>}
+        <button type="button" className={`ml-auto ${secondaryButtonClass}`} onClick={clearFilters}>清除篩選</button>
+      </div>
+    </div>
+  );
+};
+
+const AppointmentPagination = ({ page, totalPages, count, loading, error, dateError, goToPage }) => {
+  const unavailable = loading || Boolean(error || dateError);
+
+  return (
+    <nav aria-label="預約列表分頁" className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3">
+      <p aria-live="polite" className="w-full text-sm font-medium text-gray-600 sm:w-auto">
+        {!unavailable && `第 ${page} / ${totalPages} 頁・共 ${count} 筆`}
+      </p>
+      <div className="ml-auto flex gap-2">
+        <button type="button" className={secondaryButtonClass} disabled={unavailable || page <= 1} onClick={() => goToPage(page - 1)}>
+          上一頁
+        </button>
+        <button type="button" className={secondaryButtonClass} disabled={unavailable || page >= totalPages} onClick={() => goToPage(page + 1)}>
+          下一頁
+        </button>
+      </div>
+    </nav>
+  );
+};
+
+const AppointmentWithRecordEditor = () => {
+  const management = useAppointmentManagement();
+  const { appointments, loading, error, dateError, editingApp, openEditModal, closeEditModal, refreshData } = management;
 
   return (
     <div className="space-y-4 text-left">
-      {error && <div className="p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{error}</div>}
+      <AppointmentFilters {...management} />
+      {loading && <p role="status" className="py-12 text-center text-sm font-medium text-gray-500">資料同步中…</p>}
+      {error && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-red-50 p-4 text-xs font-bold text-red-700">
+          <p role="alert">{error}</p>
+          <button type="button" className={secondaryButtonClass} onClick={refreshData}>重試查詢</button>
+        </div>
+      )}
+      {!loading && !error && !dateError && appointments.length === 0 && (
+        <p role="status" className="py-12 text-center text-sm text-gray-600">沒有符合條件的預約。</p>
+      )}
 
+      {appointments.length > 0 && <>
       {/* ==========================================
         💻 情況 A：電腦版專屬表格 (手機版 hidden)
         ========================================== */}
@@ -162,6 +263,9 @@ const AppointmentWithRecordEditor = () => {
           );
         })}
       </div>
+      </>}
+
+      <AppointmentPagination {...management} />
 
       {/* ==========================================
         📦 情況 C：短路邏輯條件加載 (瓦解編譯器 Bug)
@@ -170,8 +274,8 @@ const AppointmentWithRecordEditor = () => {
         <AppointmentEditModal
           isOpen={true}
           appointment={editingApp}
-          onClose={() => setEditingApp(null)}
-          onRefresh={() => {refreshData()}}
+          onClose={closeEditModal}
+          onRefresh={refreshData}
         />
       )}
     </div>
