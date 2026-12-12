@@ -1,7 +1,43 @@
+import { getBusyTimeRange } from '../../utils/adminDashboard';
+import { formatTaipeiDateTimeInput } from '../../utils/taipeiDate';
 import CalendarStatusBadge from './CalendarStatusBadge';
 import { getAppointmentLineName } from './getAppointmentLineName';
 
+function CalendarDetailsPanel({ children, onClose }) {
+  return (
+    <div className="fixed inset-0 bg-black/40 z-[60] flex items-end justify-center animate-fade-in lg:static lg:bg-transparent lg:z-auto lg:flex-initial lg:w-80 lg:shrink-0">
+      <div className="absolute inset-0 lg:hidden" onClick={onClose} />
+      <div className="relative w-full max-h-[85vh] overflow-y-auto bg-white rounded-t-3xl p-6 pb-10 lg:pb-6 shadow-2xl transition-all duration-300 lg:w-full lg:max-h-none lg:rounded-3xl lg:border lg:border-gray-100 lg:shadow-sm lg:sticky lg:top-24">
+        <div className="w-12 h-1 bg-gray-200 rounded-full mx-auto mb-4 lg:hidden" />
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export default function CalendarAppointmentDetails({ selectedAppointment, onClose, onEdit }) {
+  if (selectedAppointment.kind === 'busy') {
+    const [date] = formatTaipeiDateTimeInput(selectedAppointment.start_time).split('T');
+    return (
+      <CalendarDetailsPanel onClose={onClose}>
+        <div className="flex items-start justify-between border-b border-gray-50 pb-4 mb-4">
+          <h3 className="text-xl font-black text-gray-800">預約占用</h3>
+          <button type="button" onClick={onClose} aria-label="關閉詳情" className="p-2 -mr-2 text-gray-400 hover:text-gray-600 bg-gray-50 rounded-full font-bold">✕</button>
+        </div>
+        <dl className="space-y-3 text-sm">
+          <div>
+            <dt className="text-xs text-gray-500">服務人員</dt>
+            <dd className="font-bold text-gray-700">{selectedAppointment.provider_name}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-gray-500">占用時段</dt>
+            <dd className="font-mono font-bold text-gray-700">{date} {getBusyTimeRange(selectedAppointment)}</dd>
+          </div>
+        </dl>
+      </CalendarDetailsPanel>
+    );
+  }
+
   const selectedLineName = getAppointmentLineName(selectedAppointment);
   const totalDuration = selectedAppointment
     ? (selectedAppointment.services?.reduce((sum, s) => sum + (s.duration_minutes || 0), 0) || 0) +
@@ -14,12 +50,7 @@ export default function CalendarAppointmentDetails({ selectedAppointment, onClos
     : 0;
 
   return (
-    <div className="fixed inset-0 bg-black/40 z-[60] flex items-end justify-center animate-fade-in lg:static lg:bg-transparent lg:z-auto lg:flex-initial lg:w-80 lg:shrink-0">
-      <div className="absolute inset-0 lg:hidden" onClick={onClose} />
-
-      <div className="relative w-full max-h-[85vh] overflow-y-auto bg-white rounded-t-3xl p-6 pb-10 lg:pb-6 shadow-2xl transition-all duration-300 lg:w-full lg:max-h-none lg:rounded-3xl lg:border lg:border-gray-100 lg:shadow-sm lg:sticky lg:top-24">
-        <div className="w-12 h-1 bg-gray-200 rounded-full mx-auto mb-4 lg:hidden" />
-
+    <CalendarDetailsPanel onClose={onClose}>
         <div className="flex justify-between items-start border-b border-gray-50 pb-4 mb-4">
           <div>
             <span className="text-[10px] bg-gray-100 text-gray-500 font-bold px-2 py-0.5 rounded-md">單號 #{selectedAppointment.id}</span>
@@ -92,7 +123,7 @@ export default function CalendarAppointmentDetails({ selectedAppointment, onClos
           </div>
         </div>
 
-        <div className="mt-6 pt-4 border-t border-gray-50">
+        {onEdit && <div className="mt-6 pt-4 border-t border-gray-50">
           <button
             type="button"
             onClick={onEdit}
@@ -100,8 +131,7 @@ export default function CalendarAppointmentDetails({ selectedAppointment, onClos
           >
             編輯紀錄
           </button>
-        </div>
-      </div>
-    </div>
+        </div>}
+    </CalendarDetailsPanel>
   );
 }

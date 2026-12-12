@@ -1,4 +1,6 @@
 import { formatTaipeiTime } from '../../utils/taipeiDate';
+import { getCalendarEventKey } from '../../utils/adminDashboard';
+import CalendarBusyCard from './CalendarBusyCard';
 import CalendarStatusBadge from './CalendarStatusBadge';
 import { getAppointmentLineName } from './getAppointmentLineName';
 
@@ -51,12 +53,16 @@ export default function CalendarWeekView({
 
               <div className="flex-1 space-y-2 md:overflow-y-auto md:max-h-[400px] pr-0 md:pr-1">
                 {dayApps.map(app => {
-                  const isCurrentSelected = selectedAppointment?.id === app.id;
+                  const key = getCalendarEventKey(app);
+                  const isCurrentSelected = getCalendarEventKey(selectedAppointment) === key;
+                  if (app.kind === 'busy') {
+                    return <CalendarBusyCard key={key} event={app} selected={isCurrentSelected} onSelect={onSelectAppointment} />;
+                  }
                   const lineName = getAppointmentLineName(app);
 
                   return (
                     <div
-                      key={app.id}
+                      key={key}
                       onClick={() => onSelectAppointment(app)}
                       className={`p-3.5 md:p-3 rounded-xl border cursor-pointer transition-all active:scale-95 text-left
                         ${isCurrentSelected ? 'bg-[#cdbfa8] border-[#bcae97] text-white shadow-md' : 'bg-white border-gray-100 hover:border-amber-200 shadow-sm'}`}
@@ -96,7 +102,7 @@ export default function CalendarWeekView({
                   );
                 })}
                 {dayApps.length === 0 && (
-                  <div className="flex flex-col items-center justify-center h-40 md:h-32 text-gray-300 text-xs md:text-[11px] font-medium">🎉 這天完全空檔</div>
+                  <div className="flex flex-col items-center justify-center h-40 md:h-32 text-gray-300 text-xs md:text-[11px] font-medium">這天沒有預約占用</div>
                 )}
               </div>
             </div>

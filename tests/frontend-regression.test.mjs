@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { getDashboardDateRange, getDashboardPeriodMetrics } from '../src/utils/adminDashboard.js';
-import { getAdminPermissions, getAppointmentEditableFields, getShiftPermissions } from '../src/utils/adminPermissions.js';
+import { fileURLToPath } from 'node:url';
+import { Children, createElement, isValidElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { runnerImport } from 'vite';
+import { getCalendarProviderLabel, getDashboardDateRange, getDashboardPeriodMetrics } from '../src/utils/adminDashboard.js';
+import { canEditCalendarAppointment, getAdminPermissions, getAppointmentEditableFields, getShiftPermissions } from '../src/utils/adminPermissions.js';
 import { buildAppointmentPatch, getAppointmentEditForm } from '../src/utils/appointmentEdit.js';
 import { buildAppointmentReply } from '../src/utils/appointmentReply.js';
 import { APPOINTMENT_STATUSES, getAppointmentStatus, isAppointmentStatus } from '../src/utils/appointmentStatus.js';
@@ -221,17 +225,6 @@ test('營運看板以所選區間顯示營收、拆帳與預約數', () => {
       by_service_category: { NAIL: 0, EAR: 0 } },
     counts: { total: 0, pending: 0, confirmed: 0 },
   } }), emptyMetrics);
-});
-
-test('總營收卡片註明只計已確認預約，區間總筆數在另一張卡片呈現', async () => {
-  const view = await readFile(new URL('../src/components/AdminCalendarView.jsx', import.meta.url), 'utf8');
-  const revenueCard = view.match(/>總營收<\/h3>([\s\S]*?)<\/div>/)?.[1] ?? '';
-  const countsCard = view.match(/>區間總預約<\/h3>([\s\S]*?)<\/div>/)?.[1] ?? '';
-  assert.match(revenueCard, /\{totalRevenue\}/);
-  assert.match(revenueCard, /僅計入已確認預約/);
-  assert.doesNotMatch(revenueCard, /counts\./);
-  assert.match(countsCard, /\{counts\.total\} 筆/);
-  assert.doesNotMatch(countsCard, /僅計入已確認預約/);
 });
 
 test('預約編輯彈窗逐筆顯示服務與加購的中文分類，未知分類省略標籤', async () => {
@@ -1018,7 +1011,10 @@ describe('JWT 請求與工作階段', () => {
       ['month', december, '41', { start_date: '2026-12-01', end_date: '2026-12-31', provider_id: '41' }],
     ]) {
       const { startDate, endDate } = getDashboardDateRange(mode, day, getCalendarWeek(day));
-      const pending = adminService.getDashboardData(startDate, endDate, provider);
+      const pending = Promise.all([
+        adminService.getCalendarAppointments(startDate, endDate, provider),
+        adminService.getDashboardStats(startDate, endDate, provider),
+      ]);
       assert.equal(requests.length, 2);
       const [calendar, stats] = requests.splice(0);
       assert.equal(calendar.config.url, 'admin/calendar/');
@@ -1031,6 +1027,291 @@ describe('JWT 請求與工作階段', () => {
       stats.respond(statsData);
       calendar.respond([]);
       assert.deepEqual(await pending, [[], statsData]);
+    }
+  });
+
+  const calendarPath = 'admin/calendar/';
+  const statsPath = 'admin/stats/';
+  const range = ['2026-12-01', '2026-12-31'];
+  const dateParams = { start_date: range[0], end_date: range[1] };
+  const busy = {
+    kind: 'busy', event_key: 'busy:99:2026-12-08T23:30:00+08:00', provider_id: 99, provider_name: '小林',
+    start_time: '2026-12-08T23:30:00+08:00', end_time: '2026-12-09T00:00:00+08:00', can_edit: false,
+    final_price: null, payment_method: null, memo: null, customer: null, services: [], addons: [],
+  };
+  const own = { ...appointment, kind: 'appointment', provider_id: user.provider_id, can_edit: true };
+  const options = [
+    { id: user.provider_id, name: '小美', is_manager: false },
+    { id: 99, name: '小林', is_manager: true },
+  ];
+
+  const startDashboard = async (t, viewer = user) => {
+    const { createAdminDashboardRequests } = await import('../src/utils/adminDashboardRequests.js');
+    session.startSession({ user: viewer, access: 'dashboard-access', refresh: 'dashboard-refresh' });
+    const dashboard = createAdminDashboardRequests(viewer, session.getSession().generation);
+    const stop = dashboard.start();
+    t.after(stop);
+    return { dashboard, stop };
+  };
+
+  test('員工預設查本人，切人只更新日曆且個人營收和 CSV／Excel 匯出維持本人', async t => {
+    const { dashboard } = await startDashboard(t);
+    const download = mockDownload(t);
+    assert.equal(dashboard.getSnapshot().selectedProviderId, '41');
+    const providers = takeRequest(providerOptionsPath);
+    assert.deepEqual(providers.config.params, { view: 'availability' });
+    assert.equal(providers.authorization, 'Bearer dashboard-access');
+    providers.respond(options);
+
+    const initial = dashboard.setDateRange(...range);
+    const calendar = takeRequest(calendarPath);
+    const stats = takeRequest(statsPath);
+    assert.deepEqual(calendar.config.params, { ...dateParams, provider_id: '41', view: 'availability' });
+    assert.deepEqual(stats.config.params, { ...dateParams, provider_id: '41' });
+    const personalStats = { period: { revenue: { total: 1680 }, counts: { confirmed: 1, total: 2, pending: 1 } } };
+    calendar.respond([own]);
+    stats.respond(personalStats);
+    await initial;
+    const savedStats = dashboard.getSnapshot().stats;
+    assert.deepEqual(savedStats.data, personalStats);
+    assert.deepEqual(dashboard.getSnapshot().providers.data.map(getCalendarProviderLabel), ['小美', '小林（店長）']);
+
+    for (const [provider, events] of [['all', [own, busy]], ['99', [busy]]]) {
+      const changed = dashboard.setSelectedProviderId(provider);
+      const onlyCalendar = takeRequest(calendarPath);
+      assert.deepEqual(onlyCalendar.config.params, { ...dateParams, provider_id: provider, view: 'availability' });
+      assert.equal(requests.length, 0);
+      assert.equal(dashboard.getSnapshot().stats, savedStats);
+      assert.equal(dashboard.getSnapshot().calendar.data, undefined);
+      onlyCalendar.respond(events);
+      await changed;
+      assert.equal(dashboard.getSnapshot().stats, savedStats);
+      assert.deepEqual(dashboard.getSnapshot().calendar.data, events);
+    }
+
+    for (const fileFormat of ['csv', 'xlsx']) {
+      const exported = dashboard.exportAppointments(fileFormat);
+      const request = takeRequest('admin/appointments/export/');
+      assert.deepEqual(request.config.params, { ...dateParams, provider_id: '41', file_format: fileFormat });
+      request.respond(new Blob(['個人預約']));
+      await exported;
+    }
+    assert.equal(download.filter(([action]) => action === 'click').length, 2);
+  });
+
+  test('店長看板預設全店並沿用人員篩選與完整預約編輯', async t => {
+    const { dashboard } = await startDashboard(t, manager);
+    mockDownload(t);
+    const providers = takeRequest(providerOptionsPath);
+    assert.deepEqual(providers.config.params, { view: 'availability' });
+    assert.equal(providers.authorization, 'Bearer dashboard-access');
+    providers.respond(options);
+    assert.equal(dashboard.getSnapshot().selectedProviderId, 'all');
+    const full = { ...appointment };
+    const first = dashboard.setDateRange(...range);
+    const calendar = takeRequest(calendarPath);
+    const stats = takeRequest(statsPath);
+    assert.deepEqual(calendar.config.params, dateParams);
+    assert.deepEqual(stats.config.params, dateParams);
+    calendar.respond([full]);
+    stats.respond({ period: { revenue: { total: 5400 } } });
+    await first;
+    dashboard.openEditModal(full);
+    assert.equal(dashboard.getSnapshot().editing.appointment.id, full.id);
+
+    const filtered = dashboard.setSelectedProviderId('99');
+    const filteredCalendar = takeRequest(calendarPath);
+    const filteredStats = takeRequest(statsPath);
+    assert.deepEqual(filteredCalendar.config.params, { ...dateParams, provider_id: '99' });
+    assert.deepEqual(filteredStats.config.params, filteredCalendar.config.params);
+    filteredCalendar.respond([]);
+    filteredStats.respond({});
+    await filtered;
+    assert.equal(dashboard.getSnapshot().editing.appointment.id, full.id);
+    const exported = dashboard.exportAppointments();
+    const request = takeRequest('admin/appointments/export/');
+    assert.deepEqual(request.config.params, { ...dateParams, provider_id: '99', file_format: 'xlsx' });
+    request.respond(new Blob(['指定人員預約']));
+    await exported;
+  });
+
+  test('快速切換人員、週月區間與帳號時捨棄舊回應，編輯維持原單號', async t => {
+    const { dashboard, stop } = await startDashboard(t);
+    const oldProviders = takeRequest(providerOptionsPath);
+    const initial = dashboard.setDateRange(...range);
+    takeRequest(calendarPath).respond([own]);
+    takeRequest(statsPath).respond({ period: { revenue: { total: 1680 } } });
+    await initial;
+    for (const denied of [busy, { ...own, provider_id: 99 }, { ...own, can_edit: false }, { ...own, kind: undefined }]) {
+      dashboard.openEditModal(denied);
+      assert.equal(dashboard.getSnapshot().editing, null);
+    }
+    dashboard.openEditModal(own);
+    const originalEdit = dashboard.getSnapshot().editing;
+    assert.equal(originalEdit.appointment.id, own.id);
+
+    const switched = dashboard.setSelectedProviderId('99');
+    const oldCalendar = takeRequest(calendarPath);
+    const week = dashboard.setDateRange('2026-12-07', '2026-12-13');
+    const weekCalendar = takeRequest(calendarPath);
+    const weekStats = takeRequest(statsPath);
+    const nextWeek = dashboard.setDateRange('2026-12-14', '2026-12-20');
+    const nextCalendar = takeRequest(calendarPath);
+    const nextStats = takeRequest(statsPath);
+    assert.equal(oldCalendar.config.signal.aborted, true);
+    assert.equal(weekCalendar.config.signal.aborted, true);
+    assert.equal(weekStats.config.signal.aborted, true);
+    const differentAppointment = { ...own, id: own.id + 1 };
+    nextCalendar.respond([differentAppointment, busy]);
+    nextStats.respond({ period: { revenue: { total: 2020 } } });
+    await nextWeek;
+    oldCalendar.respond([busy]);
+    weekCalendar.respond([own]);
+    weekStats.respond({ period: { revenue: { total: 111 } } });
+    await Promise.all([switched, week]);
+    assert.equal(dashboard.getSnapshot().calendar.data[0].id, differentAppointment.id);
+    assert.equal(dashboard.getSnapshot().stats.data.period.revenue.total, 2020);
+    assert.equal(dashboard.getSnapshot().editing.appointment.id, own.id);
+
+    dashboard.closeEditModal(originalEdit);
+    dashboard.openEditModal(own);
+    dashboard.closeEditModal(originalEdit);
+    assert.equal(dashboard.getSnapshot().editing.appointment.id, own.id);
+    const pendingOldSession = dashboard.refreshData();
+    const oldSessionCalendar = takeRequest(calendarPath);
+    const oldSessionStats = takeRequest(statsPath);
+    const { dashboard: next } = await startDashboard(t, { ...user, id: 6, provider_id: 52 });
+    const newProviders = takeRequest(providerOptionsPath);
+    newProviders.respond([{ id: 52, name: '新帳號', is_manager: false }]);
+    assert.equal(next.getSnapshot().editing, null);
+    assert.equal(next.getSnapshot().selectedProviderId, '52');
+    const nextSession = next.setDateRange(...range);
+    const newCalendar = takeRequest(calendarPath);
+    const newStats = takeRequest(statsPath);
+    assert.deepEqual(newCalendar.config.params, { ...dateParams, provider_id: '52', view: 'availability' });
+    assert.deepEqual(newStats.config.params, { ...dateParams, provider_id: '52' });
+    newCalendar.respond([]);
+    newStats.respond({ period: { revenue: { total: 52 } } });
+    await nextSession;
+    oldSessionCalendar.respond([own, busy]);
+    oldSessionStats.respond({ period: { revenue: { total: 100000 } } });
+    oldProviders.respond(options);
+    await pendingOldSession;
+    await setImmediate();
+    assert.deepEqual(next.getSnapshot().calendar.data, []);
+    assert.equal(next.getSnapshot().stats.data.period.revenue.total, 52);
+    assert.deepEqual(next.getSnapshot().providers.data, [{ id: 52, name: '新帳號', is_manager: false }]);
+    assert.equal(dashboard.getSnapshot().calendar.data, undefined);
+    assert.equal(dashboard.getSnapshot().providers.data, undefined);
+    stop();
+    assert.equal(oldProviders.config.signal.aborted, true);
+    assert.equal(oldSessionCalendar.config.signal.aborted, true);
+    assert.equal(oldSessionStats.config.signal.aborted, true);
+  });
+
+  const loadComponent = async path => {
+    const result = await runnerImport(fileURLToPath(new URL(`../src/components/${path}`, import.meta.url)), {
+      root: fileURLToPath(new URL('..', import.meta.url)),
+      configFile: false, envFile: false, oxc: { jsx: { runtime: 'automatic' } }, logLevel: 'silent',
+    });
+    return result.module.default;
+  };
+
+  const findElements = (tree, match) => {
+    const found = [];
+    Children.forEach(tree, element => {
+      if (!isValidElement(element)) return;
+      if (match(element)) found.push(element);
+      found.push(...findElements(element.props.children, match));
+    });
+    return found;
+  };
+
+  test('員工看板顯示本人預設選項、個人營收與本人匯出文案', async () => {
+    const AdminCalendarView = await loadComponent('AdminCalendarView.jsx');
+    const html = renderToStaticMarkup(createElement(AdminCalendarView));
+    assert.match(html, /<option value="41" selected="">本人<\/option>/);
+    assert.match(html, /<option value="all">全部人員<\/option>/);
+    assert.match(html, /個人營收（僅計入已確認預約）/);
+    assert.match(html, /個人已確認預約/);
+    assert.match(html, /匯出本人預約/);
+  });
+
+  test('店長總營收卡片註明只計已確認預約，區間總筆數另列', async () => {
+    session.startSession({ user: manager, access: 'manager-access', refresh: 'manager-refresh' });
+    const AdminCalendarView = await loadComponent('AdminCalendarView.jsx');
+    const html = renderToStaticMarkup(createElement(AdminCalendarView));
+    assert.match(html, /<option value="all" selected="">全店總覽<\/option>/);
+    const revenueCard = html.match(/>總營收<\/h3>([\s\S]*?)<\/div>/)?.[1] ?? '';
+    const countsCard = html.match(/>區間總預約<\/h3>([\s\S]*?)<\/div>/)?.[1] ?? '';
+    assert.match(revenueCard, /僅計入已確認預約/);
+    assert.ok(countsCard);
+    assert.doesNotMatch(countsCard, /僅計入已確認預約/);
+    assert.match(html, /匯出總表/);
+  });
+
+  test('桌機與手機月週曆的占用卡和詳情只讀區段，點擊不讀取敏感資料或發出單筆請求', async () => {
+    const [Month, Week, Details] = await Promise.all([
+      loadComponent('calendar/CalendarMonthView.jsx'),
+      loadComponent('calendar/CalendarWeekView.jsx'),
+      loadComponent('calendar/CalendarAppointmentDetails.jsx'),
+    ]);
+    const protectedBusy = { ...busy };
+    for (const field of ['customer', 'customer_name', 'final_price', 'services', 'addons', 'memo', 'payment_method']) {
+      Object.defineProperty(protectedBusy, field, {
+        get: () => assert.fail(`占用區段不應讀取 ${field}`),
+      });
+    }
+    const laterBusy = { ...busy, event_key: 'busy:100:2026-12-08T23:30:00+08:00', provider_name: '小陳' };
+    const date = getTaipeiDate(new Date(busy.start_time));
+    const selected = [];
+    const props = {
+      monthDays: [date], weekDays: getCalendarWeek(date), todayStr: date.toDateString(),
+      getAppointmentsForDay: day => day?.toDateString() === date.toDateString() ? [protectedBusy, laterBusy] : [],
+      selectedMobileMonthDate: date, activeMobileDayIdx: 1, selectedAppointment: laterBusy,
+      onSelectAppointment: event => selected.push(event),
+    };
+    for (const [View, cardSets] of [[Month, 2], [Week, 1]]) {
+      const html = renderToStaticMarkup(createElement(View, props));
+      assert.equal((html.match(/預約占用<\/span>/g) ?? []).length, cardSets * 2);
+      assert.equal((html.match(/aria-pressed="true"/g) ?? []).length, cardSets);
+      assert.match(html, /小林/);
+      assert.match(html, /23:30 ～ 次日 00:00/);
+      const cards = findElements(View(props), element => element.props.event === protectedBusy);
+      assert.equal(cards.length, cardSets);
+      for (const card of cards) {
+        card.type(card.props).props.onClick();
+        assert.equal(selected.length, 1);
+        assert.equal(selected[0], protectedBusy);
+        const details = renderToStaticMarkup(createElement(Details, {
+          selectedAppointment: selected.pop(), onEdit: () => assert.fail('占用區段不可編輯'),
+        }));
+        assert.match(details, /預約占用/);
+        assert.match(details, /小林/);
+        assert.match(details, /2026-12-08.*23:30 ～ 次日 00:00/);
+        assert.doesNotMatch(details, /編輯紀錄|聯絡電話|LINE 暱稱|服務明細|備註|預估收費|實收|NT\$/);
+        assert.equal(requests.length, 0);
+      }
+    }
+  });
+
+  test('本人與店長可用完整詳情，編輯入口使用當次點開的預約 ID', async () => {
+    const Details = await loadComponent('calendar/CalendarAppointmentDetails.jsx');
+    const { adminService } = await import('../src/services/admin.js');
+    for (const [viewer, event] of [[user, own], [manager, appointment]]) {
+      assert.equal(canEditCalendarAppointment(viewer, event), true);
+      const props = {
+        selectedAppointment: event,
+        onEdit: () => adminService.getAppointmentWithRecord(event.id),
+      };
+      const html = renderToStaticMarkup(createElement(Details, props));
+      assert.match(html, /編輯紀錄/);
+      assert.match(html, /實收 \/ 預估收費/);
+      const [button] = findElements(Details(props), element => element.type === 'button' && element.props.children === '編輯紀錄');
+      const detail = button.props.onClick();
+      const request = takeRequest(`admin/appointments-records/${event.id}/`);
+      request.respond({ ...event, record: null });
+      assert.equal((await detail).id, event.id);
     }
   });
 

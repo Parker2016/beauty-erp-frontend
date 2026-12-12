@@ -34,3 +34,12 @@ export const getAppointmentEditableFields = (user, appointment) => {
   if (canManageShop) return managerAppointmentFields;
   return appointment.provider_id === staffProviderId ? staffAppointmentFields : noAppointmentFields;
 };
+
+export const canEditCalendarAppointment = (user, appointment) => {
+  const { canManageShop, staffProviderId } = getAdminPermissions(user);
+  if (appointment?.kind === 'busy' || !Number.isInteger(appointment?.id) || appointment.id <= 0) return false;
+  return canManageShop || (
+    Boolean(staffProviderId) && appointment.kind === 'appointment' &&
+    appointment.can_edit === true && appointment.provider_id === staffProviderId
+  );
+};
