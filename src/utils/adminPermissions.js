@@ -37,9 +37,18 @@ export const getAppointmentEditableFields = (user, appointment) => {
 
 export const canEditCalendarAppointment = (user, appointment) => {
   const { canManageShop, staffProviderId } = getAdminPermissions(user);
-  if (appointment?.kind === 'busy' || !Number.isInteger(appointment?.id) || appointment.id <= 0) return false;
+  if (!Number.isInteger(appointment?.id) || appointment.id <= 0) return false;
+  if (appointment.kind != null && appointment.kind !== 'appointment') return false;
   return canManageShop || (
     Boolean(staffProviderId) && appointment.kind === 'appointment' &&
     appointment.can_edit === true && appointment.provider_id === staffProviderId
   );
+};
+
+export const canEditCalendarScheduleBlock = (user, block) => {
+  const { shopId, canManageShop, staffProviderId } = getAdminPermissions(user);
+  return block?.kind === 'block' && block.can_edit === true &&
+    Number.isInteger(block.id) && block.id > 0 &&
+    (block.shop_id == null || block.shop_id === shopId) &&
+    (canManageShop || (Boolean(staffProviderId) && block.provider_id === staffProviderId));
 };

@@ -2,12 +2,13 @@
 import { useMemo, useState } from 'react';
 import { useAdminDashboard } from '../hooks/useAdminDashboard';
 import { getCalendarProviderLabel, getDashboardPeriodMetrics } from '../utils/adminDashboard';
-import { canEditCalendarAppointment } from '../utils/adminPermissions';
+import { canEditCalendarAppointment, canEditCalendarScheduleBlock } from '../utils/adminPermissions';
 import { addCalendarMonths, formatDateKey, getTaipeiDate } from '../utils/taipeiDate';
 import AppointmentEditModal from './AppointmentEditModal';
 import CalendarAppointmentDetails from './calendar/CalendarAppointmentDetails';
 import CalendarMonthView from './calendar/CalendarMonthView';
 import CalendarWeekView from './calendar/CalendarWeekView';
+import ScheduleBlockDialog from './calendar/ScheduleBlockDialog';
 
 const RevenueBreakdown = ({ title, entries }) => (
   <div className="col-span-2 sm:col-span-3 bg-white border border-gray-100 p-4 md:px-6 rounded-2xl shadow-sm">
@@ -34,6 +35,10 @@ const AdminCalendarView = () => {
     editingAppointment, openEditModal, closeEditModal,
     navigateDate,
     refreshData,
+    refreshCalendar,
+    canCreateScheduleBlock, scheduleBlockDialog,
+    openScheduleBlockCreate, openScheduleBlockEdit, openScheduleBlockDelete,
+    closeScheduleBlockDialog, changeScheduleBlockField, submitScheduleBlock,
     exportAppointments, isExporting, exportError,
     providers,
     selectedProviderId,
@@ -55,6 +60,18 @@ const AdminCalendarView = () => {
     : defaultMobileDate;
   const todayIdx = weekDays.findIndex(day => day.toDateString() === todayStr);
   const activeMobileDayIdx = mobileWeekSelection?.weekDays === weekDays ? mobileWeekSelection.index : Math.max(0, todayIdx);
+  const selectWeekDay = index => setMobileWeekSelection({ weekDays, index });
+  const selectedDate = viewMode === 'month' ? selectedMobileMonthDate : weekDays[activeMobileDayIdx];
+  const selectEvent = event => {
+    setSelectedAppointment(event);
+    const day = getTaipeiDate(new Date(event.start_time));
+    if (viewMode === 'month') setSelectedMobileMonthDate(day);
+    else {
+      const index = weekDays.findIndex(weekDay => formatDateKey(weekDay) === formatDateKey(day));
+      if (index >= 0) selectWeekDay(index);
+    }
+  };
+  const canEditBlock = canEditCalendarScheduleBlock(user, selectedAppointment);
 
   // 💡 自動過濾掉 CANCELLED (已取消) 的預約，保持行事曆清爽
   const appointmentsByDay = useMemo(() => {
@@ -132,6 +149,15 @@ const AdminCalendarView = () => {
             </button>
           </div>
 
+          <button
+            type="button"
+            disabled={!canCreateScheduleBlock}
+            onClick={() => openScheduleBlockCreate(formatDateKey(selectedDate))}
+            className="whitespace-nowrap rounded-xl bg-indigo-700 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            ＋ 新增行程
+          </button>
+
           <div className="flex items-center gap-2" aria-busy={isExporting}>
             <button
               type="button"
@@ -154,7 +180,13 @@ const AdminCalendarView = () => {
         </div>
       </header>
 
-      {[calendarError, statsError, providerError].filter(Boolean).map(message => (
+      {calendarError && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-red-50 p-4 text-xs font-bold text-red-700">
+          <p role="alert">{calendarError}</p>
+          <button type="button" onClick={refreshCalendar} className="rounded-lg border border-red-200 bg-white px-3 py-1.5 hover:bg-red-100">重試載入日曆</button>
+        </div>
+      )}
+      {[statsError, providerError].filter(Boolean).map(message => (
         <p key={message} role="alert" className="mb-4 p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{message}</p>
       ))}
       {exportError && <p role="alert" className="mb-4 p-4 bg-red-50 text-red-500 rounded-xl text-xs font-bold">{exportError}</p>}
@@ -199,7 +231,7 @@ const AdminCalendarView = () => {
               selectedAppointment={selectedAppointment}
               selectedMobileMonthDate={selectedMobileMonthDate}
               onSelectDate={setSelectedMobileMonthDate}
-              onSelectAppointment={setSelectedAppointment}
+              onSelectAppointment={selectEvent}
             />
           )}
           {!calendarLoading && !calendarError && viewMode === 'week' && (
@@ -209,8 +241,8 @@ const AdminCalendarView = () => {
               getAppointmentsForDay={getAppointmentsForDay}
               selectedAppointment={selectedAppointment}
               activeMobileDayIdx={activeMobileDayIdx}
-              onSelectDay={index => setMobileWeekSelection({ weekDays, index })}
-              onSelectAppointment={setSelectedAppointment}
+              onSelectDay={selectWeekDay}
+              onSelectAppointment={selectEvent}
             />
           )}
         </div>
@@ -219,12 +251,14 @@ const AdminCalendarView = () => {
           <CalendarAppointmentDetails
             selectedAppointment={selectedAppointment}
             onClose={() => setSelectedAppointment(null)}
-            onEdit={canEditCalendarAppointment(user, selectedAppointment) ? () => openEditModal(selectedAppointment) : undefined}
+            onEdit={canEditBlock ? () => openScheduleBlockEdit(selectedAppointment)
+              : canEditCalendarAppointment(user, selectedAppointment) ? () => openEditModal(selectedAppointment) : undefined}
+            onDelete={canEditBlock ? () => openScheduleBlockDelete(selectedAppointment) : undefined}
           />
         )}
 
         {!selectedAppointment && (
-          <div className="hidden lg:block w-80 shrink-0 bg-white border border-gray-100 rounded-3xl p-6 shadow-sm text-center py-20 text-gray-300 font-medium text-sm sticky top-24">請點擊行事曆卡片<br />查看客戶預約詳情</div>
+          <div className="hidden lg:block w-80 shrink-0 bg-white border border-gray-100 rounded-3xl p-6 shadow-sm text-center py-20 text-gray-300 font-medium text-sm sticky top-24">請點擊行事曆卡片查看詳情</div>
         )}
 
       </div>
@@ -235,6 +269,17 @@ const AdminCalendarView = () => {
           appointment={editingAppointment}
           onClose={closeEditModal}
           onRefresh={refreshData}
+        />
+      )}
+
+      {scheduleBlockDialog && (
+        <ScheduleBlockDialog
+          dialog={scheduleBlockDialog}
+          providers={providers}
+          staffProviderId={staffProviderId}
+          onClose={closeScheduleBlockDialog}
+          onChange={changeScheduleBlockField}
+          onSubmit={submitScheduleBlock}
         />
       )}
 

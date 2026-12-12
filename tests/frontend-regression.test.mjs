@@ -6,13 +6,14 @@ import { fileURLToPath } from 'node:url';
 import { Children, createElement, isValidElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { runnerImport } from 'vite';
-import { getCalendarProviderLabel, getDashboardDateRange, getDashboardPeriodMetrics } from '../src/utils/adminDashboard.js';
-import { canEditCalendarAppointment, getAdminPermissions, getAppointmentEditableFields, getShiftPermissions } from '../src/utils/adminPermissions.js';
+import { getCalendarEventKey, getCalendarProviderLabel, getDashboardDateRange, getDashboardPeriodMetrics, getSelectedCalendarEvent } from '../src/utils/adminDashboard.js';
+import { canEditCalendarAppointment, canEditCalendarScheduleBlock, getAdminPermissions, getAppointmentEditableFields, getShiftPermissions } from '../src/utils/adminPermissions.js';
 import { buildAppointmentPatch, getAppointmentEditForm } from '../src/utils/appointmentEdit.js';
 import { buildAppointmentReply } from '../src/utils/appointmentReply.js';
 import { APPOINTMENT_STATUSES, getAppointmentStatus, isAppointmentStatus } from '../src/utils/appointmentStatus.js';
 import { groupServiceItems, toggleBookingService } from '../src/utils/bookingServices.js';
 import { getApiErrorMessage } from '../src/utils/error.js';
+import { buildScheduleBlockPayload, getScheduleBlockForm } from '../src/utils/scheduleBlockForm.js';
 import {
   buildServiceReorderItems, getServiceCategoryLabel, getServiceMoveBounds, getServiceSections, startServiceReorder,
 } from '../src/utils/serviceOrdering.js';
@@ -424,6 +425,37 @@ test('台北 23:59 能預約隔日，00:00 起該日立即失效', (t) => {
     assert.deepEqual(dates.filter(date => isFutureTaipeiDate(date, midnight)), [nextDate], timeZone);
     assert.equal(getMillisecondsUntilTaipeiMidnight(beforeMidnight), 1, timeZone);
     assert.equal(getMillisecondsUntilTaipeiMidnight(midnight), 86_400_000, timeZone);
+  }
+});
+
+test('行程表單以台北日期換算分鐘精度與次日午夜', (t) => {
+  const originalTZ = process.env.TZ;
+  t.after(() => {
+    if (originalTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = originalTZ;
+  });
+  for (const timeZone of ['America/Los_Angeles', 'Asia/Taipei']) {
+    process.env.TZ = timeZone;
+    const form = {
+      ...getScheduleBlockForm({ date: '2026-12-31', providerId: 99 }),
+      start_time: '23:41', end_time: '24:00', title: ' 去銀行辦事 ', memo: ' 帶印章 ',
+    };
+    const { payload } = buildScheduleBlockPayload(form);
+    assert.deepEqual(payload, {
+      provider_id: 99, start_time: '2026-12-31T23:41:00+08:00', end_time: '2027-01-01T00:00:00+08:00',
+      title: '去銀行辦事', memo: ' 帶印章 ',
+    }, timeZone);
+    assert.deepEqual(getScheduleBlockForm({ block: { ...payload, end_time: '2026-12-31T16:00:00Z' } }), {
+      ...form, title: '去銀行辦事',
+    }, timeZone);
+    assert.equal(buildScheduleBlockPayload(form, 41).payload.provider_id, 41);
+    assert.ok(buildScheduleBlockPayload({ ...form, start_time: '23:41:01' }).fieldErrors.start_time);
+    assert.ok(buildScheduleBlockPayload({ ...form, start_time: '24:00' }).fieldErrors.start_time);
+    assert.ok(buildScheduleBlockPayload({ ...form, end_time: '23:41' }).fieldErrors.end_time);
+    assert.ok(buildScheduleBlockPayload({ ...form, end_time: '23:40' }).fieldErrors.end_time);
+    assert.ok(buildScheduleBlockPayload({ ...form, date: '2026-02-30' }).fieldErrors.date);
+    assert.ok(buildScheduleBlockPayload({ ...form, title: '事'.repeat(121) }).fieldErrors.title);
+    assert.ok(buildScheduleBlockPayload({ ...form, memo: '事'.repeat(2001) }).fieldErrors.memo);
   }
 });
 
@@ -1019,7 +1051,7 @@ describe('JWT 請求與工作階段', () => {
       const [calendar, stats] = requests.splice(0);
       assert.equal(calendar.config.url, 'admin/calendar/');
       assert.equal(stats.config.url, 'admin/stats/');
-      assert.deepEqual(calendar.config.params, expected);
+      assert.deepEqual(calendar.config.params, { ...expected, include_blocks: '1' });
       assert.deepEqual(stats.config.params, expected);
       assert.equal(calendar.authorization, 'Bearer old-access');
       assert.equal(stats.authorization, 'Bearer old-access');
@@ -1040,6 +1072,14 @@ describe('JWT 請求與工作階段', () => {
     final_price: null, payment_method: null, memo: null, customer: null, services: [], addons: [],
   };
   const own = { ...appointment, kind: 'appointment', provider_id: user.provider_id, can_edit: true };
+  const blockPath = 'admin/schedule-blocks/';
+  const block = {
+    id: own.id, kind: 'block', event_key: `block:${own.id}`,
+    provider_id: 41, provider_name: '小美', can_edit: true,
+    start_time: '2026-12-08T13:10:00+08:00', end_time: '2026-12-08T13:40:00+08:00',
+    title: '去銀行辦事', memo: '帶印章',
+  };
+  const blockDetailPath = `${blockPath}${block.id}/`;
   const options = [
     { id: user.provider_id, name: '小美', is_manager: false },
     { id: 99, name: '小林', is_manager: true },
@@ -1066,7 +1106,7 @@ describe('JWT 請求與工作階段', () => {
     const initial = dashboard.setDateRange(...range);
     const calendar = takeRequest(calendarPath);
     const stats = takeRequest(statsPath);
-    assert.deepEqual(calendar.config.params, { ...dateParams, provider_id: '41', view: 'availability' });
+    assert.deepEqual(calendar.config.params, { ...dateParams, include_blocks: '1', provider_id: '41', view: 'availability' });
     assert.deepEqual(stats.config.params, { ...dateParams, provider_id: '41' });
     const personalStats = { period: { revenue: { total: 1680 }, counts: { confirmed: 1, total: 2, pending: 1 } } };
     calendar.respond([own]);
@@ -1079,7 +1119,7 @@ describe('JWT 請求與工作階段', () => {
     for (const [provider, events] of [['all', [own, busy]], ['99', [busy]]]) {
       const changed = dashboard.setSelectedProviderId(provider);
       const onlyCalendar = takeRequest(calendarPath);
-      assert.deepEqual(onlyCalendar.config.params, { ...dateParams, provider_id: provider, view: 'availability' });
+      assert.deepEqual(onlyCalendar.config.params, { ...dateParams, include_blocks: '1', provider_id: provider, view: 'availability' });
       assert.equal(requests.length, 0);
       assert.equal(dashboard.getSnapshot().stats, savedStats);
       assert.equal(dashboard.getSnapshot().calendar.data, undefined);
@@ -1111,7 +1151,7 @@ describe('JWT 請求與工作階段', () => {
     const first = dashboard.setDateRange(...range);
     const calendar = takeRequest(calendarPath);
     const stats = takeRequest(statsPath);
-    assert.deepEqual(calendar.config.params, dateParams);
+    assert.deepEqual(calendar.config.params, { ...dateParams, include_blocks: '1' });
     assert.deepEqual(stats.config.params, dateParams);
     calendar.respond([full]);
     stats.respond({ period: { revenue: { total: 5400 } } });
@@ -1122,8 +1162,8 @@ describe('JWT 請求與工作階段', () => {
     const filtered = dashboard.setSelectedProviderId('99');
     const filteredCalendar = takeRequest(calendarPath);
     const filteredStats = takeRequest(statsPath);
-    assert.deepEqual(filteredCalendar.config.params, { ...dateParams, provider_id: '99' });
-    assert.deepEqual(filteredStats.config.params, filteredCalendar.config.params);
+    assert.deepEqual(filteredCalendar.config.params, { ...dateParams, include_blocks: '1', provider_id: '99' });
+    assert.deepEqual(filteredStats.config.params, { ...dateParams, provider_id: '99' });
     filteredCalendar.respond([]);
     filteredStats.respond({});
     await filtered;
@@ -1188,7 +1228,7 @@ describe('JWT 請求與工作階段', () => {
     const nextSession = next.setDateRange(...range);
     const newCalendar = takeRequest(calendarPath);
     const newStats = takeRequest(statsPath);
-    assert.deepEqual(newCalendar.config.params, { ...dateParams, provider_id: '52', view: 'availability' });
+    assert.deepEqual(newCalendar.config.params, { ...dateParams, include_blocks: '1', provider_id: '52', view: 'availability' });
     assert.deepEqual(newStats.config.params, { ...dateParams, provider_id: '52' });
     newCalendar.respond([]);
     newStats.respond({ period: { revenue: { total: 52 } } });
@@ -1207,6 +1247,213 @@ describe('JWT 請求與工作階段', () => {
     assert.equal(oldProviders.config.signal.aborted, true);
     assert.equal(oldSessionCalendar.config.signal.aborted, true);
     assert.equal(oldSessionStats.config.signal.aborted, true);
+  });
+
+  const loadBoard = async (t, viewer = user, events = [own, block]) => {
+    const board = await startDashboard(t, viewer);
+    takeRequest(providerOptionsPath).respond(options);
+    const initial = board.dashboard.setDateRange(...range);
+    takeRequest(calendarPath).respond(events);
+    takeRequest(statsPath).respond({ period: { revenue: { total: 1680 } } });
+    await initial;
+    return board;
+  };
+
+  test('新增行程驗證欄位、保留 400／409 的輸入，刷新失敗只重試日曆', async t => {
+    const { dashboard } = await loadBoard(t, manager);
+    assert.equal(dashboard.getSnapshot().selectedProviderId, 'all');
+    dashboard.openScheduleBlockCreate('2026-12-08');
+    assert.equal(dashboard.getSnapshot().scheduleBlockDialog.form.provider_id, '');
+    dashboard.closeScheduleBlockDialog();
+
+    const filter = dashboard.setSelectedProviderId('99');
+    takeRequest(calendarPath).respond([]);
+    takeRequest(statsPath).respond({ period: { revenue: { total: 4500 } } });
+    await filter;
+    const stats = dashboard.getSnapshot().stats;
+    dashboard.openScheduleBlockCreate('2026-12-09');
+    assert.equal(dashboard.getSnapshot().scheduleBlockDialog.form.provider_id, '99');
+    assert.equal(dashboard.getSnapshot().scheduleBlockDialog.form.date, '2026-12-09');
+    await dashboard.submitScheduleBlock();
+    assert.match(dashboard.getSnapshot().scheduleBlockDialog.fieldErrors.title, /事由/);
+    assert.equal(requests.length, 0);
+
+    for (const [field, value] of Object.entries({ start_time: '13:11', end_time: '24:00', title: block.title, memo: block.memo })) {
+      dashboard.changeScheduleBlockField(field, value);
+    }
+    const form = dashboard.getSnapshot().scheduleBlockDialog.form;
+    for (const [status, body] of [
+      [400, { end_time: ['結束時間必須晚於開始時間。'] }],
+      [409, { code: 'appointment_conflict', detail: '此時段與既有預約重疊，請調整開始或結束時間。' }],
+      [409, { code: 'schedule_block_conflict', detail: '此時段與既有個人行程重疊，請調整開始或結束時間。' }],
+    ]) {
+      const writing = dashboard.submitScheduleBlock();
+      await dashboard.submitScheduleBlock();
+      dashboard.changeScheduleBlockField('title', '不應寫入');
+      dashboard.closeScheduleBlockDialog();
+      assert.equal(dashboard.getSnapshot().scheduleBlockDialog.pending, true);
+      const request = takeRequest(blockPath);
+      assert.equal(request.config.method, 'post');
+      assert.equal(request.authorization, 'Bearer dashboard-access');
+      assert.deepEqual(JSON.parse(request.config.data), {
+        provider_id: 99, start_time: '2026-12-09T13:11:00+08:00', end_time: '2026-12-10T00:00:00+08:00',
+        title: block.title, memo: block.memo,
+      });
+      assert.equal(requests.length, 0);
+      request.reject(status, body);
+      await writing;
+      const dialog = dashboard.getSnapshot().scheduleBlockDialog;
+      assert.equal(dialog.pending, false);
+      assert.equal(dialog.form, form);
+      if (status === 400) assert.equal(dialog.fieldErrors.end_time, body.end_time[0]);
+      else assert.equal(dialog.error, body.detail);
+    }
+    dashboard.changeScheduleBlockField('start_time', '14:03');
+    const saving = dashboard.submitScheduleBlock();
+    const write = takeRequest(blockPath);
+    const created = { ...block, ...JSON.parse(write.config.data) };
+    write.respond(created);
+    await setImmediate();
+    assert.equal(dashboard.getSnapshot().scheduleBlockDialog, null);
+    const refresh = takeRequest(calendarPath);
+    assert.deepEqual(refresh.config.params, { ...dateParams, provider_id: '99', include_blocks: '1' });
+    assert.equal(requests.length, 0);
+    refresh.reject(500, { detail: '請稍後重試。' });
+    await saving;
+    assert.match(dashboard.getSnapshot().calendar.error, /行程已變更。請稍後重試/);
+    assert.equal(dashboard.getSnapshot().stats, stats);
+    const retry = dashboard.refreshCalendar();
+    takeRequest(calendarPath).respond([created]);
+    await retry;
+    assert.equal(requests.length, 0);
+    assert.deepEqual(dashboard.getSnapshot().calendar.data, [created]);
+    assert.equal(dashboard.getSnapshot().stats, stats);
+  });
+
+  test('員工行程表單與操作鎖定本人，同事占用與不可編輯事件沒有寫入入口', async t => {
+    const { dashboard } = await loadBoard(t);
+    const teammate = { ...block, provider_id: 99 };
+    for (const invalid of [busy, own, teammate, { ...block, can_edit: false }, { ...block, shop_id: 19 }]) {
+      assert.equal(canEditCalendarScheduleBlock(user, invalid), false);
+      dashboard.openScheduleBlockEdit(invalid);
+      dashboard.openScheduleBlockDelete(invalid);
+      assert.equal(dashboard.getSnapshot().scheduleBlockDialog, null);
+    }
+    assert.equal(canEditCalendarScheduleBlock(user, block), true);
+    assert.equal(canEditCalendarScheduleBlock(manager, teammate), true);
+    assert.equal(canEditCalendarAppointment(manager, block), false);
+    dashboard.openEditModal(block);
+    assert.equal(dashboard.getSnapshot().editing, null);
+    dashboard.openScheduleBlockCreate('2026-12-08');
+    dashboard.changeScheduleBlockField('provider_id', '99');
+    assert.equal(dashboard.getSnapshot().scheduleBlockDialog.form.provider_id, '41');
+    dashboard.closeScheduleBlockDialog();
+    dashboard.openScheduleBlockEdit(block);
+    dashboard.changeScheduleBlockField('provider_id', '99');
+    assert.equal(dashboard.getSnapshot().scheduleBlockDialog.form.provider_id, '41');
+    assert.equal(requests.length, 0);
+  });
+
+  test('編輯行程只刷新當下日期及人員，維持仍可見的選取並清除移出範圍的詳情', async t => {
+    const { dashboard } = await loadBoard(t, manager);
+    dashboard.selectCalendarEvent(own);
+    assert.equal(dashboard.getSnapshot().selectedEventKey, `appointment:${own.id}`);
+    dashboard.selectCalendarEvent(block);
+    dashboard.openScheduleBlockEdit(block);
+    dashboard.changeScheduleBlockField('provider_id', '99');
+    dashboard.changeScheduleBlockField('date', '2026-12-17');
+    const saving = dashboard.submitScheduleBlock();
+    const write = takeRequest(blockDetailPath);
+    assert.equal(write.config.method, 'patch');
+    assert.deepEqual(JSON.parse(write.config.data), {
+      provider_id: 99, start_time: '2026-12-17T13:10:00+08:00', end_time: '2026-12-17T13:40:00+08:00',
+      title: block.title, memo: block.memo,
+    });
+    const providerChange = dashboard.setSelectedProviderId('99');
+    takeRequest(calendarPath).respond([]);
+    takeRequest(statsPath).respond({});
+    await providerChange;
+    assert.equal(dashboard.getSnapshot().selectedEventKey, block.event_key);
+    const changed = dashboard.setDateRange('2026-12-14', '2026-12-20');
+    const supersededRead = takeRequest(calendarPath);
+    takeRequest(statsPath).respond({ period: { revenue: { total: 99 } } });
+    const moved = { ...block, ...JSON.parse(write.config.data), provider_name: '小林' };
+    write.respond(moved);
+    await setImmediate();
+    const refreshed = takeRequest(calendarPath);
+    assert.equal(supersededRead.config.signal.aborted, true);
+    assert.deepEqual(refreshed.config.params, {
+      start_date: '2026-12-14', end_date: '2026-12-20', provider_id: '99', include_blocks: '1',
+    });
+    assert.equal(requests.length, 0);
+    refreshed.respond([moved, own]);
+    await saving;
+    supersededRead.respond([block]);
+    await changed;
+    const state = dashboard.getSnapshot();
+    assert.equal(getSelectedCalendarEvent(state.calendar.data, state.selectedEventKey, true), moved);
+    assert.equal(state.stats.data.period.revenue.total, 99);
+
+    dashboard.openScheduleBlockEdit(moved);
+    dashboard.changeScheduleBlockField('provider_id', '41');
+    const movedAway = dashboard.submitScheduleBlock();
+    takeRequest(blockDetailPath).respond({ ...moved, provider_id: 41 });
+    await setImmediate();
+    takeRequest(calendarPath).respond([own]);
+    await movedAway;
+    assert.equal(dashboard.getSnapshot().selectedEventKey, null);
+    assert.equal(getSelectedCalendarEvent([own], dashboard.getSnapshot().selectedEventKey, true), null);
+    assert.equal(requests.length, 0);
+  });
+
+  test('行程確認刪除前不送請求，防連點並在成功後清除詳情', async t => {
+    const { dashboard } = await loadBoard(t);
+    dashboard.selectCalendarEvent(block);
+    dashboard.openScheduleBlockDelete(block);
+    assert.equal(dashboard.getSnapshot().scheduleBlockDialog.block, block);
+    assert.equal(requests.length, 0);
+    dashboard.closeScheduleBlockDialog();
+    assert.equal(requests.length, 0);
+    assert.equal(dashboard.getSnapshot().selectedEventKey, block.event_key);
+    dashboard.openScheduleBlockDelete(block);
+    const deleting = dashboard.submitScheduleBlock();
+    await dashboard.submitScheduleBlock();
+    dashboard.closeScheduleBlockDialog();
+    const request = takeRequest(blockDetailPath);
+    assert.equal(request.config.method, 'delete');
+    assert.equal(request.config.data, undefined);
+    assert.equal(dashboard.getSnapshot().scheduleBlockDialog.pending, true);
+    assert.equal(requests.length, 0);
+    request.respond('');
+    await setImmediate();
+    assert.equal(dashboard.getSnapshot().scheduleBlockDialog, null);
+    assert.equal(dashboard.getSnapshot().selectedEventKey, null);
+    takeRequest(calendarPath).respond([own]);
+    await deleting;
+    assert.equal(requests.length, 0);
+    assert.equal(dashboard.getSnapshot().stats.data.period.revenue.total, 1680);
+  });
+
+  test('切換帳號後舊行程寫入回應不刷新新帳號，也不能覆蓋新表單', async t => {
+    const { dashboard, stop } = await loadBoard(t);
+    dashboard.openScheduleBlockEdit(block);
+    dashboard.changeScheduleBlockField('title', '先前帳號的行程');
+    const oldWrite = dashboard.submitScheduleBlock();
+    const oldRequest = takeRequest(blockDetailPath);
+    const newUser = { ...user, id: 8, provider_id: 52 };
+    const { dashboard: next } = await loadBoard(t, newUser, []);
+    stop();
+    assert.equal(oldRequest.config.signal.aborted, true);
+    next.openScheduleBlockCreate('2026-12-16');
+    next.changeScheduleBlockField('title', '新帳號表單');
+    const newForm = next.getSnapshot().scheduleBlockDialog.form;
+    oldRequest.respond(block);
+    await oldWrite;
+    await dashboard.submitScheduleBlock();
+    assert.equal(requests.length, 0);
+    assert.equal(next.getSnapshot().scheduleBlockDialog.form, newForm);
+    assert.equal(newForm.provider_id, '52');
+    assert.deepEqual(next.getSnapshot().calendar.data, []);
   });
 
   const loadComponent = async path => {
@@ -1235,6 +1482,7 @@ describe('JWT 請求與工作階段', () => {
     assert.match(html, /個人營收（僅計入已確認預約）/);
     assert.match(html, /個人已確認預約/);
     assert.match(html, /匯出本人預約/);
+    assert.match(html, /＋ 新增行程/);
   });
 
   test('店長總營收卡片註明只計已確認預約，區間總筆數另列', async () => {
@@ -1257,7 +1505,7 @@ describe('JWT 請求與工作階段', () => {
       loadComponent('calendar/CalendarAppointmentDetails.jsx'),
     ]);
     const protectedBusy = { ...busy };
-    for (const field of ['customer', 'customer_name', 'final_price', 'services', 'addons', 'memo', 'payment_method']) {
+    for (const field of ['customer', 'customer_name', 'final_price', 'services', 'addons', 'title', 'memo', 'payment_method']) {
       Object.defineProperty(protectedBusy, field, {
         get: () => assert.fail(`占用區段不應讀取 ${field}`),
       });
@@ -1285,14 +1533,113 @@ describe('JWT 請求與工作階段', () => {
         assert.equal(selected[0], protectedBusy);
         const details = renderToStaticMarkup(createElement(Details, {
           selectedAppointment: selected.pop(), onEdit: () => assert.fail('占用區段不可編輯'),
+          onDelete: () => assert.fail('占用區段不可刪除'),
         }));
         assert.match(details, /預約占用/);
         assert.match(details, /小林/);
         assert.match(details, /2026-12-08.*23:30 ～ 次日 00:00/);
-        assert.doesNotMatch(details, /編輯紀錄|聯絡電話|LINE 暱稱|服務明細|備註|預估收費|實收|NT\$/);
+        assert.doesNotMatch(details, /編輯|刪除|聯絡電話|LINE 暱稱|服務明細|備註|預估收費|實收|NT\$/);
         assert.equal(requests.length, 0);
       }
     }
+  });
+
+  test('月曆桌機與手機、週曆顯示個人行程，與相同 ID 的舊格式預約各自選取', async () => {
+    const [Month, Week, Details] = await Promise.all([
+      loadComponent('calendar/CalendarMonthView.jsx'),
+      loadComponent('calendar/CalendarWeekView.jsx'),
+      loadComponent('calendar/CalendarAppointmentDetails.jsx'),
+    ]);
+    const date = getTaipeiDate(new Date(block.start_time));
+    const legacy = {
+      ...appointment, start_time: block.start_time, end_time: block.end_time,
+      customer: { name: '預約顧客' }, provider_name: '小美',
+    };
+    const events = [legacy, block];
+    assert.equal(getCalendarEventKey(legacy), `appointment:${block.id}`);
+    assert.equal(getCalendarEventKey(block), block.event_key);
+    assert.equal(getCalendarEventKey(busy), busy.event_key);
+    let selectedKey;
+    const props = {
+      monthDays: [date], weekDays: getCalendarWeek(date), todayStr: date.toDateString(),
+      getAppointmentsForDay: day => day?.toDateString() === date.toDateString() ? events : [],
+      selectedMobileMonthDate: date, activeMobileDayIdx: 1, selectedAppointment: block,
+      onSelectAppointment: event => { selectedKey = getCalendarEventKey(event); },
+    };
+    for (const [View, cardSets] of [[Month, 2], [Week, 1]]) {
+      const html = renderToStaticMarkup(createElement(View, props));
+      assert.equal((html.match(/個人行程<\/span>/g) ?? []).length, cardSets);
+      assert.match(html, /border-solid/);
+      assert.match(html, /bg-indigo-100/);
+      assert.match(html, /去銀行辦事/);
+      assert.match(html, /13:10 ～ 13:40/);
+      assert.match(html, /預約顧客/);
+      const tree = View(props);
+      const blockCards = findElements(tree, element => element.key === block.event_key);
+      const appointmentCards = findElements(tree, element => element.key === getCalendarEventKey(legacy));
+      assert.equal(blockCards.length, cardSets);
+      assert.equal(appointmentCards.length, cardSets);
+      for (const card of blockCards) {
+        card.type(card.props).props.onClick();
+        assert.equal(getSelectedCalendarEvent(events, selectedKey, true), block);
+        const detail = renderToStaticMarkup(createElement(Details, {
+          selectedAppointment: getSelectedCalendarEvent(events, selectedKey, true),
+          onEdit: () => {}, onDelete: () => {},
+        }));
+        assert.match(detail, /個人行程/);
+        assert.match(detail, /去銀行辦事/);
+        assert.match(detail, /帶印章/);
+        assert.match(detail, /小美/);
+        assert.match(detail, /2026-12-08.*13:10 ～ 13:40/);
+        assert.match(detail, />編輯<\/button>/);
+        assert.match(detail, />刪除<\/button>/);
+        assert.doesNotMatch(detail, /預約顧客|實收|服務明細/);
+      }
+      for (const card of appointmentCards) {
+        card.props.onClick({ stopPropagation: () => {} });
+        assert.equal(getSelectedCalendarEvent(events, selectedKey, true), legacy);
+        const detail = renderToStaticMarkup(createElement(Details, {
+          selectedAppointment: getSelectedCalendarEvent(events, selectedKey, true), onEdit: () => {},
+        }));
+        assert.match(detail, /預約顧客/);
+        assert.match(detail, /編輯紀錄/);
+        assert.doesNotMatch(detail, /去銀行辦事|帶印章/);
+      }
+    }
+    const readOnly = renderToStaticMarkup(createElement(Details, {
+      selectedAppointment: { ...block, can_edit: false }, onEdit: () => {}, onDelete: () => {},
+    }));
+    assert.doesNotMatch(readOnly, /編輯|刪除/);
+  });
+
+  test('行程彈窗顯示同店人員、本人鎖定、分鐘與午夜選項，以及欄位和刪除提示', async () => {
+    const Dialog = await loadComponent('calendar/ScheduleBlockDialog.jsx');
+    const form = { ...getScheduleBlockForm({ block }), end_time: '24:00', provider_id: '99' };
+    const editing = { mode: 'edit', block, form, fieldErrors: { title: '事由錯誤' }, error: '此時段與既有預約重疊。' };
+    const base = { providers: options, onChange: () => {}, onClose: () => {}, onSubmit: () => {} };
+    const managerHtml = renderToStaticMarkup(createElement(Dialog, { ...base, dialog: editing }));
+    assert.match(managerHtml, /編輯個人行程/);
+    assert.match(managerHtml, /<option value="99" selected="">小林（店長）<\/option>/);
+    assert.match(managerHtml, /name="date"[^>]*value="2026-12-08"/);
+    assert.match(managerHtml, /<input(?=[^>]*name="start_time")(?=[^>]*step="60")[^>]*value="13:10"/);
+    assert.match(managerHtml, /24:00（當日結束）/);
+    assert.match(managerHtml, /type="checkbox"[^>]*checked=""/);
+    assert.match(managerHtml, /此時段與既有預約重疊/);
+    assert.match(managerHtml, /事由錯誤/);
+    assert.match(managerHtml, /value="去銀行辦事"/);
+    assert.match(managerHtml, /帶印章<\/textarea>/);
+
+    const staffHtml = renderToStaticMarkup(createElement(Dialog, { ...base, staffProviderId: 41, dialog: editing }));
+    assert.match(staffHtml, /<input[^>]*readOnly=""[^>]*value="小美"/);
+    assert.doesNotMatch(staffHtml, /<select|小林（店長）/);
+    const confirmation = renderToStaticMarkup(createElement(Dialog, { ...base, dialog: { mode: 'delete', block } }));
+    assert.match(confirmation, /確定刪除.*去銀行辦事/);
+    assert.match(confirmation, /2026-12-08 13:10 ～ 13:40/);
+    assert.match(confirmation, /確認刪除/);
+    const pending = renderToStaticMarkup(createElement(Dialog, {
+      ...base, dialog: { mode: 'delete', block, pending: true },
+    }));
+    assert.match(pending, /<button type="submit" disabled=""[^>]*>刪除中…<\/button>/);
   });
 
   test('本人與店長可用完整詳情，編輯入口使用當次點開的預約 ID', async () => {

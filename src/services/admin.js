@@ -65,20 +65,26 @@ export const adminService = {
   // =========================================================================
 
   /**
-   * 取得指定日期區間內的行事曆預約資料
+   * 取得指定日期區間內的預約、個人行程及占用區段
    * @param {string} startDate - 開始日期 (格式：'YYYY-MM-DD')
    * @param {string} endDate - 結束日期 (格式：'YYYY-MM-DD')
    * @param {string|number} [providerId='all'] - 美甲師 ID (選填，預設 'all')
    * @param {{availability?: boolean, signal?: AbortSignal}} [options] - 員工占用視角與取消訊號
-   * @returns {Promise<Array>} 預約卡片清單
+   * @returns {Promise<Array>} 日曆事件清單
    */
   getCalendarAppointments: (startDate, endDate, providerId = 'all', { availability = false, signal } = {}) =>
     http.get('admin/calendar/', {
-      params: availability
-        ? { start_date: startDate, end_date: endDate, provider_id: providerId, view: 'availability' }
-        : dashboardParams(startDate, endDate, providerId),
+      params: {
+        ...dashboardParams(startDate, endDate, providerId),
+        include_blocks: '1',
+        ...(availability ? { provider_id: providerId, view: 'availability' } : {}),
+      },
       signal,
     }),
+
+  createScheduleBlock: (data, signal) => http.post('admin/schedule-blocks/', data, { signal }),
+  updateScheduleBlock: (id, data, signal) => http.patch(`admin/schedule-blocks/${id}/`, data, { signal }),
+  deleteScheduleBlock: (id, signal) => http.delete(`admin/schedule-blocks/${id}/`, { signal }),
 
   /**
    * 取得指定日期區間的營收與預約指標

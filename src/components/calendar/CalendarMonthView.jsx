@@ -1,5 +1,6 @@
-import { formatTaipeiTime } from '../../utils/taipeiDate';
+import { formatDateKey, formatTaipeiTime } from '../../utils/taipeiDate';
 import { getCalendarEventKey } from '../../utils/adminDashboard';
+import CalendarBlockCard from './CalendarBlockCard';
 import CalendarBusyCard from './CalendarBusyCard';
 import CalendarStatusBadge from './CalendarStatusBadge';
 import { getAppointmentLineName } from './getAppointmentLineName';
@@ -34,11 +35,17 @@ export default function CalendarMonthView({
               }`}
             >
               <div className="flex justify-between items-center mb-1.5 px-0.5">
-                <span className={`text-xs font-black w-6 h-6 flex items-center justify-center rounded-full ${
-                  isToday ? 'bg-amber-600 text-white shadow-sm' : 'text-gray-700'
-                }`}>
+                <button
+                  type="button"
+                  onClick={() => onSelectDate(day)}
+                  aria-label={`選取 ${formatDateKey(day)}`}
+                  aria-current={day.toDateString() === selectedMobileMonthDate?.toDateString() || undefined}
+                  className={`text-xs font-black w-6 h-6 flex items-center justify-center rounded-full hover:ring-2 hover:ring-indigo-200 aria-[current=true]:ring-2 aria-[current=true]:ring-indigo-200 ${
+                    isToday ? 'bg-amber-600 text-white shadow-sm' : 'text-gray-700'
+                  }`}
+                >
                   {day.getDate()}
-                </span>
+                </button>
                 {dayApps.length > 0 && (
                   <span className="text-[10px] font-mono font-bold bg-gray-100 text-gray-500 px-1.5 py-0.2 rounded-md">
                     {dayApps.length}
@@ -51,6 +58,9 @@ export default function CalendarMonthView({
                 {dayApps.map(app => {
                   const key = getCalendarEventKey(app);
                   const isSelected = getCalendarEventKey(selectedAppointment) === key;
+                  if (app.kind === 'block') {
+                    return <CalendarBlockCard key={key} event={app} selected={isSelected} onSelect={onSelectAppointment} />;
+                  }
                   if (app.kind === 'busy') {
                     return <CalendarBusyCard key={key} event={app} selected={isSelected} onSelect={onSelectAppointment} />;
                   }
@@ -116,18 +126,22 @@ export default function CalendarMonthView({
         <div>
           <div className="flex justify-between items-center mb-2 px-1">
             <h4 className="text-xs font-black text-gray-700">
-              📅 {selectedMobileMonthDate ? `${selectedMobileMonthDate.getMonth() + 1}月${selectedMobileMonthDate.getDate()}日` : '今日'} 預約排程
+              📅 {selectedMobileMonthDate ? `${selectedMobileMonthDate.getMonth() + 1}月${selectedMobileMonthDate.getDate()}日` : '今日'} 日曆排程
             </h4>
             <span className="text-[11px] text-gray-400 font-bold">
-              共 {selectedDayEvents.length} {selectedDayEvents.some(event => event.kind === 'busy') ? '個時段' : '筆'}
+              共 {selectedDayEvents.length} {selectedDayEvents.some(event => event.kind === 'busy' || event.kind === 'block') ? '個時段' : '筆'}
             </span>
           </div>
 
           <div className="space-y-2">
             {selectedDayEvents.map(app => {
               const key = getCalendarEventKey(app);
+              const isSelected = getCalendarEventKey(selectedAppointment) === key;
+              if (app.kind === 'block') {
+                return <CalendarBlockCard key={key} event={app} selected={isSelected} onSelect={onSelectAppointment} />;
+              }
               if (app.kind === 'busy') {
-                return <CalendarBusyCard key={key} event={app} selected={getCalendarEventKey(selectedAppointment) === key} onSelect={onSelectAppointment} />;
+                return <CalendarBusyCard key={key} event={app} selected={isSelected} onSelect={onSelectAppointment} />;
               }
               const lineName = getAppointmentLineName(app);
               return (
@@ -160,7 +174,7 @@ export default function CalendarMonthView({
             })}
             {selectedDayEvents.length === 0 && (
               <div className="py-8 text-center text-gray-300 text-xs bg-gray-50 rounded-xl border border-dashed border-gray-100">
-                這天沒有預約占用
+                這天沒有排程
               </div>
             )}
           </div>

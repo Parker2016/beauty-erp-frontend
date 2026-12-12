@@ -1,4 +1,5 @@
 import { getBusyTimeRange } from '../../utils/adminDashboard';
+import { getScheduleBlockTimeRange } from '../../utils/scheduleBlockForm';
 import { formatTaipeiDateTimeInput } from '../../utils/taipeiDate';
 import CalendarStatusBadge from './CalendarStatusBadge';
 import { getAppointmentLineName } from './getAppointmentLineName';
@@ -15,7 +16,43 @@ function CalendarDetailsPanel({ children, onClose }) {
   );
 }
 
-export default function CalendarAppointmentDetails({ selectedAppointment, onClose, onEdit }) {
+export default function CalendarAppointmentDetails({ selectedAppointment, onClose, onEdit, onDelete }) {
+  if (selectedAppointment.kind === 'block') {
+    const block = selectedAppointment;
+    const [date] = formatTaipeiDateTimeInput(block.start_time).split('T');
+    return (
+      <CalendarDetailsPanel onClose={onClose}>
+        <div className="mb-4 flex items-start justify-between gap-3 border-b border-indigo-100 pb-4">
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-indigo-700">個人行程</p>
+            <h3 className="mt-1 break-words text-xl font-black text-indigo-950">{block.title}</h3>
+          </div>
+          <button type="button" onClick={onClose} aria-label="關閉詳情" className="rounded-full bg-gray-50 p-2 font-bold text-gray-500">✕</button>
+        </div>
+        <dl className="space-y-3 text-sm">
+          <div>
+            <dt className="text-xs text-gray-500">服務人員</dt>
+            <dd className="font-bold text-gray-700">{block.provider_name}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-gray-500">行程時段</dt>
+            <dd className="font-mono font-bold text-gray-700">{date} {getScheduleBlockTimeRange(block)}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-gray-500">備註</dt>
+            <dd className="mt-1 whitespace-pre-wrap break-words rounded-xl bg-indigo-50 p-3 text-gray-700">{block.memo || '無備註'}</dd>
+          </div>
+        </dl>
+        {block.can_edit === true && (onEdit || onDelete) && (
+          <div className="mt-6 flex gap-2 border-t border-indigo-100 pt-4">
+            {onEdit && <button type="button" onClick={onEdit} className="flex-1 rounded-xl bg-indigo-700 py-2.5 text-sm font-bold text-white hover:bg-indigo-800">編輯</button>}
+            {onDelete && <button type="button" onClick={onDelete} className="flex-1 rounded-xl border border-red-200 py-2.5 text-sm font-bold text-red-700 hover:bg-red-50">刪除</button>}
+          </div>
+        )}
+      </CalendarDetailsPanel>
+    );
+  }
+
   if (selectedAppointment.kind === 'busy') {
     const [date] = formatTaipeiDateTimeInput(selectedAppointment.start_time).split('T');
     return (

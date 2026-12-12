@@ -1,5 +1,6 @@
-import { formatTaipeiTime } from '../../utils/taipeiDate';
+import { formatDateKey, formatTaipeiTime } from '../../utils/taipeiDate';
 import { getCalendarEventKey } from '../../utils/adminDashboard';
+import CalendarBlockCard from './CalendarBlockCard';
 import CalendarBusyCard from './CalendarBusyCard';
 import CalendarStatusBadge from './CalendarStatusBadge';
 import { getAppointmentLineName } from './getAppointmentLineName';
@@ -46,15 +47,24 @@ export default function CalendarWeekView({
             >
               <div className="hidden md:block text-center pb-3 border-b border-gray-100/80 mb-3">
                 <p className="text-xs font-bold text-gray-300">週{['一', '二', '三', '四', '五', '六', '日'][idx]}</p>
-                <p className={`text-base font-black mt-0.5 w-7 h-7 mx-auto flex items-center justify-center rounded-full ${isToday ? 'bg-amber-600 text-white shadow-sm' : 'text-gray-700'}`}>
+                <button
+                  type="button"
+                  onClick={() => onSelectDay(idx)}
+                  aria-label={`選取 ${formatDateKey(day)}`}
+                  aria-current={activeMobileDayIdx === idx || undefined}
+                  className={`text-base font-black mt-0.5 w-7 h-7 mx-auto flex items-center justify-center rounded-full hover:ring-2 hover:ring-indigo-200 aria-[current=true]:ring-2 aria-[current=true]:ring-indigo-200 ${isToday ? 'bg-amber-600 text-white shadow-sm' : 'text-gray-700'}`}
+                >
                   {day.getDate()}
-                </p>
+                </button>
               </div>
 
               <div className="flex-1 space-y-2 md:overflow-y-auto md:max-h-[400px] pr-0 md:pr-1">
                 {dayApps.map(app => {
                   const key = getCalendarEventKey(app);
                   const isCurrentSelected = getCalendarEventKey(selectedAppointment) === key;
+                  if (app.kind === 'block') {
+                    return <CalendarBlockCard key={key} event={app} selected={isCurrentSelected} onSelect={onSelectAppointment} />;
+                  }
                   if (app.kind === 'busy') {
                     return <CalendarBusyCard key={key} event={app} selected={isCurrentSelected} onSelect={onSelectAppointment} />;
                   }
@@ -102,7 +112,7 @@ export default function CalendarWeekView({
                   );
                 })}
                 {dayApps.length === 0 && (
-                  <div className="flex flex-col items-center justify-center h-40 md:h-32 text-gray-300 text-xs md:text-[11px] font-medium">這天沒有預約占用</div>
+                  <div className="flex flex-col items-center justify-center h-40 md:h-32 text-gray-300 text-xs md:text-[11px] font-medium">這天沒有排程</div>
                 )}
               </div>
             </div>
