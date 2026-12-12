@@ -1,3 +1,5 @@
+import { getServiceGroup } from './bookingServices.js';
+
 const serviceGroupTitles = new Map([
   ['HAND', '手部美甲'],
   ['FOOT', '足部美甲'],
@@ -5,6 +7,8 @@ const serviceGroupTitles = new Map([
   ['EAR', '采耳'],
   ['ADDON', '加購項目'],
 ]);
+
+export const getServiceCategoryLabel = (service) => serviceGroupTitles.get(getServiceGroup(service)) ?? null;
 
 export const getServiceSections = (servicesByGroup) => {
   const sections = [];
