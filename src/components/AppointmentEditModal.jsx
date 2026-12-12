@@ -4,10 +4,10 @@ import { adminService } from '../services/admin';
 import { useAuth } from '../hooks/useAuth';
 import { getAdminPermissions, getAppointmentEditableFields } from '../utils/adminPermissions';
 import { buildAppointmentPatch, getAppointmentEditForm } from '../utils/appointmentEdit';
+import { buildAppointmentReply } from '../utils/appointmentReply';
 import { APPOINTMENT_STATUSES, getAppointmentStatus, isAppointmentStatus } from '../utils/appointmentStatus';
 import { getApiErrorMessage } from '../utils/error';
 import { getServiceCategoryLabel } from '../utils/serviceOrdering';
-import { getTaipeiDate, serializeTaipeiDateTimeInput } from '../utils/taipeiDate';
 import AppointmentCalculatorModal from './calculator/AppointmentCalculatorModal';
 
 const panelClassName = 'bg-white w-full max-w-2xl rounded-3xl shadow-2xl overflow-hidden relative z-10 max-h-[90vh] flex flex-col animate-fade-in-up';
@@ -137,44 +137,11 @@ const AppointmentEditor = ({ appointmentId, user, onClose, onRefresh }) => {
         (appointment.services?.reduce((sum, s) => sum + Number(s.price || 0), 0) || 0) +
         (appointment.addons?.reduce((sum, addon) => sum + Number(addon.price || 0), 0) || 0);
 
-    // ==========================================
-    // 💡 生成給顧客的「預約確認/地址導航」回傳文字
-    // ==========================================
-    const generateCustomerReplyText = () => {
-        // 格式化時間 (動態讀取 formState.start_time，若有改時間會即時連動)
-        let formattedTime = '預約時段確認中';
-        const startTime = serializeTaipeiDateTimeInput(formState.start_time);
-        if (startTime) {
-            const [date, time] = formState.start_time.split('T');
-            const [year, month, day] = date.split('-').map(Number);
-            const dayName = ['日', '一', '二', '三', '四', '五', '六'][getTaipeiDate(new Date(startTime)).getDay()];
-            formattedTime = `${year}/${month}/${day} (${dayName}) ${time}`;
-        }
-
-        // 施作項目
-        const mainServiceNames = appointment.services?.map(s => s.name) || [];
-        const addonServiceNames = appointment.addons?.map(a => `加購:${a.name}`) || [];
-        const allServices = [...mainServiceNames, ...addonServiceNames].join(' ＋ ') || (appointment.service_name || '美甲服務項目');
-
-        return `您好，已為您確認並保留預約時段\n\n` +
-            `📅 預約時間：${formattedTime}\n` +
-            `💅 施作項目：${allServices}\n\n` +
-            `📍 工作室地址：\n臺南市東區林森路一段145號\n\n` +
-            `【交通與停車資訊】\n` +
-            `🛵 機車：可停在店前騎樓，不擋到出入口有位子即可停放\n` +
-            `🚗 汽車：附近有兩個收費停車場\n` +
-            `🅿️ https://maps.app.goo.gl/kZbFrpWMhmABUMKa8?g_st=ic\n` +
-            `🅿️ https://maps.app.goo.gl/XcofuVypc1USiZeb8?g_st=ic\n\n` +
-            `⚠️ 溫馨提醒：\n` +
-            `・當日預約保留 10 分鐘，若超時將自動取消\n` +
-            `・若需更改時間請提前 2–3 天告知\n\n` +
-            `期待當天為您服務 ♡`;
-    };
+    const customerReply = buildAppointmentReply(appointment, formState.start_time);
 
     // 複製到剪貼簿功能
     const handleCopyReplyText = () => {
-        const text = generateCustomerReplyText();
-        navigator.clipboard.writeText(text).then(() => {
+        navigator.clipboard.writeText(customerReply).then(() => {
             setIsCopied(true);
             setTimeout(() => setIsCopied(false), 2500);
         }).catch(() => {
@@ -327,7 +294,7 @@ const AppointmentEditor = ({ appointmentId, user, onClose, onRefresh }) => {
                             </button>
                         </div>
                         <div className="p-3 bg-white rounded-xl border border-gray-100 text-[11px] text-gray-600 font-mono whitespace-pre-line leading-relaxed max-h-36 overflow-y-auto select-all">
-                            {generateCustomerReplyText()}
+                            {customerReply}
                         </div>
                     </div>
 

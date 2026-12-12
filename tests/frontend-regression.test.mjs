@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import { getDashboardDateRange, getDashboardPeriodMetrics } from '../src/utils/adminDashboard.js';
 import { getAdminPermissions, getAppointmentEditableFields, getShiftPermissions } from '../src/utils/adminPermissions.js';
 import { buildAppointmentPatch, getAppointmentEditForm } from '../src/utils/appointmentEdit.js';
+import { buildAppointmentReply } from '../src/utils/appointmentReply.js';
 import { APPOINTMENT_STATUSES, getAppointmentStatus, isAppointmentStatus } from '../src/utils/appointmentStatus.js';
 import { groupServiceItems, toggleBookingService } from '../src/utils/bookingServices.js';
 import { getApiErrorMessage } from '../src/utils/error.js';
@@ -255,6 +256,28 @@ test('預約編輯彈窗逐筆顯示服務與加購的中文分類，未知分�
   assert.match(modal, /<AppointmentServiceItems items=\{appointment\.addons\} \/>/);
   assert.match(modal, /items\.map\(item => \{\s*const categoryLabel = getServiceCategoryLabel\(item\);/);
   assert.match(modal, /\{item\.name\}<\/span>\s*\{categoryLabel && \([\s\S]*?\{categoryLabel\}/);
+});
+
+test('預約回覆範本在表單時間與施作項目之間帶出服務人員', () => {
+  const reply = buildAppointmentReply({
+    provider_name: ' 小安 ',
+    services: [{ name: '手部單色' }],
+    addons: [{ name: '延甲' }],
+  }, '2030-02-15T13:30');
+
+  assert.equal(reply.split('\n\n')[1], [
+    '📅 預約時間：2030/2/15 (五) 13:30',
+    '👤 服務人員：小安',
+    '💅 施作項目：手部單色 ＋ 加購:延甲',
+  ].join('\n'));
+});
+
+test('預約回覆範本在服務人員名稱缺漏時省略該行，不留下多餘空行', () => {
+  for (const detail of [{}, { provider_name: null }, { provider_name: '  ' }]) {
+    const reply = buildAppointmentReply(detail, '2030-02-15T13:30');
+    assert.doesNotMatch(reply, /服務人員|undefined|null/);
+    assert.equal(reply.split('\n\n')[1], '📅 預約時間：2030/2/15 (五) 13:30\n💅 施作項目：美甲服務項目');
+  }
 });
 
 test('共用預約狀態只提供三種選項，未知值一律使用中性標籤與樣式', () => {
