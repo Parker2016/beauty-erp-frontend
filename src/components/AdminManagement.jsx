@@ -27,8 +27,8 @@ const AdminManagement = ({ pendingCount, refreshPendingCount }) => {
     <div className="bg-white border border-gray-100 rounded-2xl md:rounded-3xl p-4 md:p-6 shadow-sm min-h-[600px] text-left">
       
       <div className="border-b border-gray-100 pb-4 mb-6">
-        <h2 className="text-lg md:text-xl font-black text-gray-900">核心資料基礎建設</h2>
-        <p className="text-xs text-gray-400 mt-1">{canManageShop ? '管理店內人員、上架服務品項以及審查客製化美甲紀錄' : '管理本人預約的施作紀錄與查看店內設計價目'}</p>
+        <h2 className="text-lg md:text-xl font-black text-gray-900">後台資料管理</h2>
+        <p className="text-xs text-gray-400 mt-1">{canManageShop ? '管理店內人員、上架服務品項以及審查客製化服務紀錄' : '管理本人預約的施作紀錄與查看店內設計價目'}</p>
       </div>
 
       <div className="flex space-x-2 bg-gray-50 p-1.5 rounded-xl w-full overflow-x-auto whitespace-nowrap mb-6 scrollbar-none">
