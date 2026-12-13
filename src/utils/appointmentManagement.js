@@ -5,11 +5,12 @@ import { getSession } from './session.js';
 
 const emptyFilters = Object.freeze({ providerId: '', status: '', startDate: '', endDate: '' });
 
-export const createAppointmentManagement = (user, generation) => {
+export const createAppointmentManagement = (user, generation, initialPendingCount = 0) => {
   const { canAccessBackOffice, canManageShop } = getAdminPermissions(user);
+  const initialFilters = initialPendingCount > 0 ? { ...emptyFilters, status: 'PENDING' } : emptyFilters;
   const listeners = new Set();
   let state = {
-    filters: emptyFilters, page: 1, count: 0, totalPages: 1, appointments: [],
+    filters: initialFilters, page: 1, count: 0, totalPages: 1, appointments: [],
     loading: canAccessBackOffice, error: null, dateError: null,
     canManageShop, providers: [], providersLoading: canManageShop, providersError: null,
   };

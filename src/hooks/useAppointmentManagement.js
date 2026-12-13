@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { createAppointmentManagement } from '../utils/appointmentManagement.js';
 import { getSession, subscribeSession } from '../utils/session.js';
 
-export const useAppointmentManagement = () => {
-  const { user, generation } = useSyncExternalStore(subscribeSession, getSession);
-  const management = useMemo(() => createAppointmentManagement(user, generation), [user, generation]);
-  const state = useSyncExternalStore(management.subscribe, management.getSnapshot);
+export const useAppointmentManagement = (pendingCount) => {
+  const { user, generation } = useSyncExternalStore(subscribeSession, getSession, getSession);
+  const [initialPendingCount] = useState(pendingCount);
+  const management = useMemo(() => createAppointmentManagement(user, generation, initialPendingCount), [user, generation, initialPendingCount]);
+  const state = useSyncExternalStore(management.subscribe, management.getSnapshot, management.getSnapshot);
   const [editing, setEditing] = useState(null);
   const currentEditing = editing?.management === management ? editing : null;
 

@@ -24,7 +24,7 @@ const RevenueBreakdown = ({ title, entries }) => (
   </div>
 );
 
-const AdminCalendarView = () => {
+const AdminCalendarView = ({ refreshPendingCount }) => {
   const {
     user, staffProviderId,
     stats, startDate, endDate, appointments, calendarLoading, statsLoading,
@@ -268,7 +268,10 @@ const AdminCalendarView = () => {
           isOpen={true}
           appointment={editingAppointment}
           onClose={closeEditModal}
-          onRefresh={refreshData}
+          onRefresh={() => {
+            refreshPendingCount?.();
+            refreshData();
+          }}
         />
       )}
 

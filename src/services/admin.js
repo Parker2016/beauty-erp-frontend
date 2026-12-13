@@ -2,6 +2,8 @@
 import http from '../utils/http.js';
 import { getSession } from '../utils/session.js';
 
+const paginatedAppointmentsPath = 'admin/appointments-records/paginated/';
+
 const dashboardParams = (startDate, endDate, providerId) => ({
   start_date: startDate,
   end_date: endDate,
@@ -110,10 +112,20 @@ export const adminService = {
     return http.get('admin/appointments-records/');
   },
 
+  getPendingAppointmentCount: async ({ signal } = {}) => {
+    const data = await http.get(paginatedAppointmentsPath, {
+      params: { status: 'PENDING', page_size: 1 },
+      signal,
+    });
+    const rawCount = data?.count;
+    const count = typeof rawCount === 'number' || typeof rawCount === 'string' ? Number(rawCount) : 0;
+    return Number.isSafeInteger(count) && count > 0 ? count : 0;
+  },
+
   getPaginatedAppointmentsWithRecords: async ({
     provider_id, status, start_date, end_date, page = 1, page_size = 20,
   } = {}, signal) => {
-    const data = await http.get('admin/appointments-records/paginated/', {
+    const data = await http.get(paginatedAppointmentsPath, {
       params: {
         page,
         page_size,

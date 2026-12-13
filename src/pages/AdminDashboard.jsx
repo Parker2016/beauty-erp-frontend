@@ -1,9 +1,11 @@
 // src/pages/AdminDashboard.jsx
 import { useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
+import { usePendingAppointmentCount } from '../hooks/usePendingAppointmentCount';
 import { getAdminPermissions } from '../utils/adminPermissions';
 import AdminCalendarView from '../components/AdminCalendarView'; 
 import AdminManagement from '../components/AdminManagement';     
+import PendingAppointmentBadge from '../components/PendingAppointmentBadge';
 import QuickQuoteView from '../components/calculator/QuickQuoteView';
 import ProviderSchedulePage from './ProviderSchedulePage';
 
@@ -11,6 +13,13 @@ const AdminDashboard = () => {
   const { user, logout } = useAuth();
   const { canAccessBackOffice, canManageShop } = getAdminPermissions(user);
   const [adminSubView, setAdminSubView] = useState('dashboard');
+  const { pendingCount, refreshPendingCount, generation } = usePendingAppointmentCount(canAccessBackOffice);
+
+  const selectAdminSubView = (view) => {
+    if (view === adminSubView) return;
+    setAdminSubView(view);
+    refreshPendingCount();
+  };
 
   return (
     <div className="min-h-screen bg-[#fcfbfa] flex flex-col md:flex-row pb-16 md:pb-0">
@@ -68,7 +77,7 @@ const AdminDashboard = () => {
           {/* 導覽選單 */}
           {canAccessBackOffice && <nav className="space-y-1.5">
             <button 
-              onClick={() => setAdminSubView('dashboard')}
+              onClick={() => selectAdminSubView('dashboard')}
               className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl font-bold text-sm transition-all
                 ${adminSubView === 'dashboard' ? 'bg-[#f4f1eb] text-[#8c7654]' : 'text-gray-500 hover:bg-gray-50'}`}
             >
@@ -76,7 +85,7 @@ const AdminDashboard = () => {
             </button>
             
             <button 
-              onClick={() => setAdminSubView('quote')}
+              onClick={() => selectAdminSubView('quote')}
               className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl font-bold text-sm transition-all
                 ${adminSubView === 'quote' ? 'bg-[#f4f1eb] text-[#8c7654]' : 'text-gray-500 hover:bg-gray-50'}`}
             >
@@ -84,7 +93,7 @@ const AdminDashboard = () => {
             </button>
 
             <button 
-              onClick={() => setAdminSubView('shifts')}
+              onClick={() => selectAdminSubView('shifts')}
               className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl font-bold text-sm transition-all
                 ${adminSubView === 'shifts' ? 'bg-[#f4f1eb] text-[#8c7654]' : 'text-gray-500 hover:bg-gray-50'}`}
             >
@@ -92,11 +101,13 @@ const AdminDashboard = () => {
             </button>
             
             <button 
-              onClick={() => setAdminSubView('management')}
-              className={`w-full flex items-center space-x-3 px-4 py-3 rounded-xl font-bold text-sm transition-all
+              onClick={() => selectAdminSubView('management')}
+              className={`relative w-full flex items-center space-x-3 px-4 py-3 rounded-xl font-bold text-sm transition-all
+                ${pendingCount > 0 ? 'pr-12' : ''}
                 ${adminSubView === 'management' ? 'bg-[#f4f1eb] text-[#8c7654]' : 'text-gray-500 hover:bg-gray-50'}`}
             >
               <span>⚙️</span> <span>{canManageShop ? '後台資料管理' : '預約紀錄與價目'}</span>
+              <PendingAppointmentBadge count={pendingCount} className="right-2 top-1" />
             </button>
           </nav>}
         </div>
@@ -116,10 +127,10 @@ const AdminDashboard = () => {
       {/* ==========================================
         📦 3. 中央主內容路由渲染區
         ========================================== */}
-      <main key={`${user?.id}:${user?.shop_id}:${user?.role}:${user?.provider_id}`} className="flex-1 overflow-y-auto">
+      <main key={generation} className="flex-1 overflow-y-auto">
         {!canAccessBackOffice && <p role="alert" className="p-8 text-sm font-bold text-red-500">此帳號尚未設定可用的店家或美甲師權限，請聯繫店長。</p>}
-        {canAccessBackOffice && adminSubView === 'dashboard' && <div className="p-4 md:p-8"><AdminCalendarView /></div>}
-        {canAccessBackOffice && adminSubView === 'management' && <div className="p-4 md:p-8"><AdminManagement /></div>}
+        {canAccessBackOffice && adminSubView === 'dashboard' && <div className="p-4 md:p-8"><AdminCalendarView refreshPendingCount={refreshPendingCount} /></div>}
+        {canAccessBackOffice && adminSubView === 'management' && <div className="p-4 md:p-8"><AdminManagement pendingCount={pendingCount} refreshPendingCount={refreshPendingCount} /></div>}
         {canAccessBackOffice && adminSubView === 'quote' && <QuickQuoteView />}
         {canAccessBackOffice && adminSubView === 'shifts' && <div className="p-4 md:p-8"><ProviderSchedulePage /></div>}
       </main>
@@ -129,7 +140,7 @@ const AdminDashboard = () => {
         ========================================== */}
       {canAccessBackOffice && <nav className="fixed bottom-0 left-0 right-0 h-16 bg-white border-t border-gray-100 grid grid-cols-4 z-50 md:hidden shadow-[0_-4px_20px_rgba(0,0,0,0.03)] pb-[env(safe-area-inset-bottom)]">
         <button
-          onClick={() => setAdminSubView('dashboard')}
+          onClick={() => selectAdminSubView('dashboard')}
           className={`flex flex-col justify-center items-center space-y-0.5 transition-all active:scale-95
             ${adminSubView === 'dashboard' ? 'text-[#8c7654] font-black' : 'text-gray-400 font-medium'}`}
         >
@@ -139,7 +150,7 @@ const AdminDashboard = () => {
         </button>
 
         <button
-          onClick={() => setAdminSubView('quote')}
+          onClick={() => selectAdminSubView('quote')}
           className={`flex flex-col justify-center items-center space-y-0.5 transition-all active:scale-95
             ${adminSubView === 'quote' ? 'text-[#8c7654] font-black' : 'text-gray-400 font-medium'}`}
         >
@@ -149,7 +160,7 @@ const AdminDashboard = () => {
         </button>
 
         <button
-          onClick={() => setAdminSubView('shifts')}
+          onClick={() => selectAdminSubView('shifts')}
           className={`flex flex-col justify-center items-center space-y-0.5 transition-all active:scale-95
             ${adminSubView === 'shifts' ? 'text-[#8c7654] font-black' : 'text-gray-400 font-medium'}`}
         >
@@ -159,12 +170,13 @@ const AdminDashboard = () => {
         </button>
 
         <button
-          onClick={() => setAdminSubView('management')}
-          className={`flex flex-col justify-center items-center space-y-0.5 transition-all active:scale-95
+          onClick={() => selectAdminSubView('management')}
+          className={`relative flex flex-col justify-center items-center space-y-0.5 transition-all active:scale-95
             ${adminSubView === 'management' ? 'text-[#8c7654] font-black' : 'text-gray-400 font-medium'}`}
         >
           <span className="text-xl">⚙️</span>
           <span className="text-[10px]">{canManageShop ? '設定' : '紀錄與價目'}</span>
+          <PendingAppointmentBadge count={pendingCount} className="right-2 top-0.5" />
           {adminSubView === 'management' && <div className="w-4 h-0.5 bg-[#8c7654] rounded-full mt-0.5" />}
         </button>
       </nav>}

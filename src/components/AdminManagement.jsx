@@ -3,15 +3,22 @@ import { useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { getAdminPermissions } from '../utils/adminPermissions';
 import AppointmentWithRecordEditor from './AppointmentWithRecordEditor';
+import PendingAppointmentBadge from './PendingAppointmentBadge';
 import ServiceManagement from './ServiceManagement';
 import ProviderManagement from './ProviderManagement';
 import DesignPriceSettings from './settings/DesignPriceSettings'; 
 
-const AdminManagement = () => {
+const AdminManagement = ({ pendingCount, refreshPendingCount }) => {
   const { user } = useAuth();
   const { canAccessBackOffice, canManageShop, shopId } = getAdminPermissions(user);
   const [selectedTab, setActiveTab] = useState('appointments');
   const activeTab = canManageShop || selectedTab === 'design_prices' ? selectedTab : 'appointments';
+
+  const selectTab = (tab) => {
+    if (tab === activeTab) return;
+    setActiveTab(tab);
+    refreshPendingCount();
+  };
 
   if (!canAccessBackOffice) return null;
 
@@ -25,25 +32,26 @@ const AdminManagement = () => {
 
       <div className="flex space-x-2 bg-gray-50 p-1.5 rounded-xl w-full overflow-x-auto whitespace-nowrap mb-6 scrollbar-none">
         <button 
-          onClick={() => setActiveTab('appointments')}
-          className={`px-4 py-2 rounded-lg font-bold text-xs transition-all shrink-0 ${activeTab === 'appointments' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
+          onClick={() => selectTab('appointments')}
+          className={`relative px-4 py-2 rounded-lg font-bold text-xs transition-all shrink-0 ${pendingCount > 0 ? 'pr-11' : ''} ${activeTab === 'appointments' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
         >
           預約單與服務紀錄
+          <PendingAppointmentBadge count={pendingCount} className="right-2 top-1" />
         </button>
         {canManageShop && <button
-          onClick={() => setActiveTab('providers')}
+          onClick={() => selectTab('providers')}
           className={`px-4 py-2 rounded-lg font-bold text-xs transition-all shrink-0 ${activeTab === 'providers' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
         >
           人員管理
         </button>}
         {canManageShop && <button
-          onClick={() => setActiveTab('services')}
+          onClick={() => selectTab('services')}
           className={`px-4 py-2 rounded-lg font-bold text-xs transition-all shrink-0 ${activeTab === 'services' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
         >
           服務品項上架
         </button>}
         <button 
-          onClick={() => setActiveTab('design_prices')}
+          onClick={() => selectTab('design_prices')}
           className={`px-4 py-2 rounded-lg font-bold text-xs transition-all shrink-0 ${activeTab === 'design_prices' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
         >
           {canManageShop ? '設計款價目設定' : '設計款價目'}
@@ -52,7 +60,7 @@ const AdminManagement = () => {
 
       {/* 分流渲染區塊 */}
       <div className="mt-4">
-        {activeTab === 'appointments' && <AppointmentWithRecordEditor />}
+        {activeTab === 'appointments' && <AppointmentWithRecordEditor pendingCount={pendingCount} refreshPendingCount={refreshPendingCount} />}
         {canManageShop && activeTab === 'providers' && <ProviderManagement shopId={shopId} />}
         {canManageShop && activeTab === 'services' && <ServiceManagement />}
         {activeTab === 'design_prices' && <DesignPriceSettings canManageShop={canManageShop} />}

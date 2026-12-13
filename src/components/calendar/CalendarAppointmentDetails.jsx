@@ -148,7 +148,7 @@ export default function CalendarAppointmentDetails({ selectedAppointment, onClos
           </div>
 
           <div>
-            <label className="text-xs text-gray-400 block font-medium">擔當美甲師</label>
+            <label className="text-xs text-gray-400 block font-medium">服務人員</label>
             <p className="font-bold text-gray-700 mt-0.5">{selectedAppointment.provider_name || '未指定'}</p>
           </div>
 
