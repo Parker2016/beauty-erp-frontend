@@ -11,16 +11,18 @@ const emptyStatus = {};
 const emptySlots = [];
 const emptyCustomer = { name: '', phone: '', email: '', birthday: '', memo: '' };
 
-export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
+export const useBookingFlow = ({ shopId, calendarMonth, requestedDate }) => {
   const [providers, setProviders] = useState([]);
   const [services, setServices] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isServicesLoading, setIsServicesLoading] = useState(false);
+  const [providersError, setProvidersError] = useState(null);
   const [error, setError] = useState(null);
   const [monthResult, setMonthResult] = useState(null);
   const [dayResult, setDayResult] = useState(null);
   const [earliestBookingDate, setEarliestBookingDate] = useState(getTaipeiTomorrowKey);
   const servicesRequest = useRef(null);
+  const bookingRequest = useRef(null);
 
   const [step, setStep] = useState(1);
   const [customerData, setCustomerData] = useState(emptyCustomer);
@@ -32,19 +34,23 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
     const controller = new AbortController();
     const fetchProviders = async () => {
       try {
-        const data = await bookingService.getProviders(controller.signal);
+        const data = await bookingService.getProviders(shopId, controller.signal);
+        if (!Array.isArray(data)) throw new Error('人員資料格式錯誤。');
         if (!controller.signal.aborted) setProviders(data);
       } catch (err) {
-        if (!controller.signal.aborted) setError(getApiErrorMessage(err, '無法載入人員資料，請稍後再試。'));
+        if (!controller.signal.aborted) setProvidersError(getApiErrorMessage(err, '無法載入人員資料，請稍後再試。'));
       } finally {
         if (!controller.signal.aborted) setIsLoading(false);
       }
     };
     fetchProviders();
     return () => controller.abort();
-  }, []);
+  }, [shopId]);
 
-  useEffect(() => () => servicesRequest.current?.abort(), []);
+  useEffect(() => () => {
+    servicesRequest.current?.abort();
+    bookingRequest.current?.abort();
+  }, [shopId]);
 
   useEffect(() => {
     let midnightTimer;
@@ -80,7 +86,7 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
     const fetchMonth = async () => {
       const { providerId, year, month, serviceIds, addonIds } = monthQuery;
       try {
-        const data = await bookingService.getMonthAvailability(providerId, year, month, serviceIds, addonIds, controller.signal);
+        const data = await bookingService.getMonthAvailability(shopId, providerId, year, month, serviceIds, addonIds, controller.signal);
         if (!data?.month_status || typeof data.month_status !== 'object') throw new Error('月空檔格式錯誤。');
         if (!controller.signal.aborted) {
           setEarliestBookingDate(getTaipeiTomorrowKey());
@@ -94,7 +100,7 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
     };
     fetchMonth();
     return () => controller.abort();
-  }, [monthQuery]);
+  }, [monthQuery, shopId]);
 
   const currentMonthResult = monthResult?.query === monthQuery ? monthResult : null;
   const rawMonthStatus = currentMonthResult?.data?.month_status ?? emptyStatus;
@@ -114,7 +120,7 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
     const fetchSlots = async () => {
       const { providerId, serviceIds, addonIds } = dayQuery.monthQuery;
       try {
-        const data = await bookingService.getAvailableSlots(providerId, serviceIds, dayQuery.date, addonIds, controller.signal);
+        const data = await bookingService.getAvailableSlots(shopId, providerId, serviceIds, dayQuery.date, addonIds, controller.signal);
         const slots = data.filter(slot => typeof slot?.start_time === 'string'
           && /(?:Z|[+-]\d{2}:\d{2})$/i.test(slot.start_time) && Number.isFinite(Date.parse(slot.start_time))
           && formatDateKey(getTaipeiDate(new Date(slot.start_time))) >= dayQuery.date);
@@ -127,7 +133,7 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
     };
     fetchSlots();
     return () => controller.abort();
-  }, [dayQuery]);
+  }, [dayQuery, shopId]);
 
   const currentDayResult = dayResult?.query === dayQuery ? dayResult : null;
   const availableSlots = currentDayResult?.slots ?? emptySlots;
@@ -146,7 +152,7 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
     setIsServicesLoading(true);
     setError(null);
     try {
-      const data = await bookingService.getServicesByProvider(provider.id, controller.signal);
+      const data = await bookingService.getServicesByProvider(shopId, provider.id, controller.signal);
       if (controller.signal.aborted) return;
       setServices(data);
       setSelectedServices([]);
@@ -191,7 +197,7 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
   };
 
   const submitBooking = async (startTime, liffUser) => {
-    if (!selectedDate || !availableSlots.some(slot => slot.start_time === startTime)) return false;
+    if (bookingRequest.current || !selectedDate || !availableSlots.some(slot => slot.start_time === startTime)) return false;
     const now = new Date();
     if (!isFutureTaipeiDate(selectedDate, now)) {
       setEarliestBookingDate(getTaipeiTomorrowKey(now));
@@ -205,6 +211,8 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
     }
 
     setError(null);
+    const controller = new AbortController();
+    bookingRequest.current = controller;
     try {
       const lineDisplayName = liffUser.lineDisplayName || liffUser.name || '無';
       const payload = {
@@ -220,12 +228,15 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
         memo: `[客戶聯絡資料]\n姓名: ${customerData.name}\nLINE 暱稱: ${lineDisplayName}\n電話: ${customerData.phone}\nEmail: ${customerData.email || '無'}\n生日: ${customerData.birthday || '未填'}\n\n[客人客製備註]\n${customerData.memo || '無'}`
       };
 
-      await bookingService.createAppointment(payload);
+      await bookingService.createAppointment(shopId, payload, controller.signal);
+      if (controller.signal.aborted) return false;
       setStep(6);
       return true;
     } catch (err) {
-      setError(getApiErrorMessage(err, '預約失敗，請稍後再試。'));
+      if (!controller.signal.aborted) setError(getApiErrorMessage(err, '預約失敗，請稍後再試。'));
       return false;
+    } finally {
+      if (bookingRequest.current === controller) bookingRequest.current = null;
     }
   };
 
@@ -250,6 +261,7 @@ export const useBookingFlow = ({ calendarMonth, requestedDate }) => {
 
   return {
     providers,
+    providersError,
     services,
     isLoading,
     isServicesLoading,

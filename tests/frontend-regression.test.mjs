@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Children, createElement, isValidElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router-dom';
 import { runnerImport } from 'vite';
 import { getCalendarEventKey, getCalendarProviderLabel, getDashboardDateRange, getDashboardPeriodMetrics, getSelectedCalendarEvent } from '../src/utils/adminDashboard.js';
 import { canEditCalendarAppointment, canEditCalendarScheduleBlock, getAdminPermissions, getAppointmentEditableFields, getShiftPermissions } from '../src/utils/adminPermissions.js';
@@ -14,6 +16,7 @@ import {
   getUnknownReplyVariables, insertReplyVariable, renderReplyTemplate,
 } from '../src/utils/appointmentReply.js';
 import { APPOINTMENT_STATUSES, getAppointmentStatus, isAppointmentStatus } from '../src/utils/appointmentStatus.js';
+import { bookingNoticeLimits, defaultBookingNotice } from '../src/utils/bookingNotice.js';
 import { groupServiceItems, toggleBookingService } from '../src/utils/bookingServices.js';
 import { getApiErrorMessage } from '../src/utils/error.js';
 import { buildScheduleBlockPayload, getScheduleBlockForm } from '../src/utils/scheduleBlockForm.js';
@@ -21,7 +24,7 @@ import {
   buildServiceReorderItems, getServiceCategoryLabel, getServiceMoveBounds, getServiceSections, startServiceReorder,
 } from '../src/utils/serviceOrdering.js';
 import {
-  addCalendarMonths, formatDateKey, formatTaipeiTime, getCalendarWeek,
+  addCalendarDays, addCalendarMonths, formatDateKey, formatTaipeiTime, getCalendarWeek,
   getMillisecondsUntilTaipeiMidnight, getTaipeiDate, isFutureTaipeiDate,
   serializeTaipeiDateTimeInput,
 } from '../src/utils/taipeiDate.js';
@@ -1872,8 +1875,8 @@ describe('JWT 請求與工作階段', () => {
     return result.module;
   };
 
-  // 直接執行元件的事件處理器，以測試替身提供 hook 與 textarea 選取 API。
-  const mountReplyComponent = (t, Component, hooks) => {
+  // 直接執行元件的事件處理器，以測試替身提供 hook。
+  const mountHookComponent = (t, Component, hooks) => {
     const slots = [];
     let nextSlot = 0;
     let effects = [];
@@ -1887,10 +1890,10 @@ describe('JWT 請求與工作階段', () => {
         slots[index] = { deps, cleanup: effect() };
       });
     };
-    Object.assign(hooks, {
+    const hookMocks = {
       useState: (initial) => {
         const index = nextSlot++;
-        if (!(index in slots)) slots[index] = initial;
+        if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
         return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
       },
       useRef: (current) => {
@@ -1900,21 +1903,36 @@ describe('JWT 請求與工作階段', () => {
       useId: () => 'reply-input',
       useEffect,
       useLayoutEffect: useEffect,
-    });
-    t.after(() => slots.forEach(slot => slot?.cleanup?.()));
+      useMemo: (compute, deps) => {
+        const index = nextSlot++;
+        const previous = slots[index];
+        if (!previous || !deps.every((value, i) => Object.is(value, previous.deps[i]))) {
+          slots[index] = { deps, value: compute() };
+        }
+        return slots[index].value;
+      },
+    };
+    const unmount = () => {
+      slots.forEach(slot => slot?.cleanup?.());
+      slots.length = 0;
+      effects = [];
+    };
+    t.after(unmount);
     return {
       render: (props) => {
+        Object.assign(hooks, hookMocks);
         nextSlot = 0;
         effects = [];
         return Component(props);
       },
       flushEffects: () => effects.splice(0).forEach(run => run()),
+      unmount,
     };
   };
 
   test('資料管理只在店長選取回覆範本時掛載設定，切到員工立即隱藏', async t => {
     const { AdminManagement, testHooks } = await loadReplyComponents();
-    const page = mountReplyComponent(t, AdminManagement, testHooks);
+    const page = mountHookComponent(t, AdminManagement, testHooks);
     const props = { pendingCount: 0, refreshPendingCount: () => {} };
     testHooks.useAuth = () => ({ user: manager });
     const tab = findElements(page.render(props), element => element.type === 'button' && element.props.children === '回覆範本')[0];
@@ -1931,7 +1949,7 @@ describe('JWT 請求與工作階段', () => {
 
   test('範本編輯器在游標處插入並還原焦點，儲存失敗保留草稿，還原須確認', async t => {
     const { ReplyTemplateEditor, replyTemplates, testHooks } = await loadReplyComponents();
-    const editor = mountReplyComponent(t, ReplyTemplateEditor, testHooks);
+    const editor = mountHookComponent(t, ReplyTemplateEditor, testHooks);
     let template = customReplyTemplate('你好 林小姐');
     const textarea = {
       selectionStart: 3, selectionEnd: 6, focused: false,
@@ -2014,7 +2032,7 @@ describe('JWT 請求與工作階段', () => {
 
   test('設定頁首次讀取失敗時顯示重試，重新載入期間停用按鈕', async t => {
     const { ReplyTemplateSettings, replyTemplates, testHooks } = await loadReplyComponents();
-    const settings = mountReplyComponent(t, ReplyTemplateSettings, testHooks);
+    const settings = mountHookComponent(t, ReplyTemplateSettings, testHooks);
     const reload = t.mock.method(replyTemplates, 'reload', async () => {});
     const state = { scopeKey: 'test-store', templates: [], isLoading: false, error: new Error('首次載入失敗') };
     testHooks.useReplyTemplates = () => state;
@@ -2047,7 +2065,7 @@ describe('JWT 請求與工作階段', () => {
     });
 
     for (const viewer of [manager, user]) {
-      const modal = mountReplyComponent(t, AppointmentEditor, testHooks);
+      const modal = mountHookComponent(t, AppointmentEditor, testHooks);
       const props = { appointmentId: detail.id, user: viewer, onClose() {}, onRefresh() {} };
       let state = { templates: [], error: null };
       testHooks.useReplyTemplates = () => state;
@@ -2080,6 +2098,396 @@ describe('JWT 請求與工作階段', () => {
       assert.match(manual, /請手動選取文字複製/);
       navigator.clipboard = { writeText: async text => { clipboard.push(text); } };
     }
+  });
+
+  const loadBookingNoticeComponents = async () => {
+    const entry = 'virtual:booking-notice-components';
+    const hooks = 'virtual:booking-notice-hooks';
+    const pairedHooks = ['useState', 'useId', 'useEffect', 'useRef', 'useMemo', 'useLiffAuth', 'useAuth', 'RouteBookingPage'];
+    const { module } = await runnerImport(entry, {
+      ...componentRunnerConfig,
+      plugins: [{
+        name: 'test-booking-notice-components',
+        enforce: 'pre',
+        resolveId: id => id === entry || id === hooks ? '\0' + id : undefined,
+        load: id => {
+          if (id === '\0' + hooks) return 'export const testHooks = {};\n' + pairedHooks
+            .map(name => 'export const ' + name + ' = (...args) => testHooks.' + name + '(...args);').join('\n');
+          if (id === '\0' + entry) return [
+            'export { testHooks } from "' + hooks + '";',
+            'export { default as bookingHttp } from "/src/utils/http.js";',
+            'export { AppRoutes } from "/src/routes/AppRoutes.jsx";',
+            'export { BookingFlow, default as BookingPage } from "/src/pages/BookingPage.jsx";',
+            'export { BookingNoticeModal } from "/src/components/modals/BookingNoticeModal.jsx";',
+            'export { BookingNoticeContent } from "/src/components/booking/BookingNoticeContent.jsx";',
+            'export { default as BookingNoticeSettings } from "/src/components/settings/BookingNoticeSettings.jsx";',
+          ].join('\n');
+        },
+        transform: (source, id) => {
+          if (id.endsWith('/routes/AppRoutes.jsx')) {
+            return source.replace(/from '[^']+\/useAuth';/, "from '" + hooks + "';")
+              .replace("const BookingPage = lazy(() => import('../pages/BookingPage'));",
+                'import { RouteBookingPage as BookingPage } from "' + hooks + '";');
+          }
+          if (!/\/(BookingPage\.jsx|BookingNoticeModal\.jsx|BookingNoticeSettings\.jsx|useBookingNoticeSettings\.js|useBookingFlow\.js|usePublicBookingNotice\.js)$/.test(id)) return;
+          const transformed = source.replace("from 'react';", "from '" + hooks + "';")
+            .replace(/from '[^']+\/useLiffAuth';/, "from '" + hooks + "';");
+          return id.endsWith('/pages/BookingPage.jsx') ? transformed + '\nexport { BookingFlow };\n' : transformed;
+        },
+      }],
+    });
+    module.bookingHttp.defaults.adapter = http.defaults.adapter;
+    return module;
+  };
+
+  const mockBrowserProperty = (t, key, value) => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, key, previous);
+      else delete globalThis[key];
+    });
+  };
+
+  const componentNamed = (tree, name) => findElements(tree, element => element.type?.name === name)[0];
+  const buttonText = (tree, text) => findElements(tree, element => element.type === 'button' && element.props.children === text)[0];
+
+  const findRenderedElements = (tree, match) => {
+    const found = [];
+    Children.forEach(tree, element => {
+      if (!isValidElement(element)) return;
+      if (match(element)) found.push(element);
+      const children = typeof element.type === 'function' ? element.type(element.props) : element.props.children;
+      found.push(...findRenderedElements(children, match));
+    });
+    return found;
+  };
+
+  const bookingNotice = (title, text = '請準時抵達。') => ({
+    title,
+    sections: [{
+      tone: 'accent', title: '提醒',
+      blocks: [{ type: 'paragraph', segments: [{ text }] }],
+    }],
+  });
+
+  test('通知備援與核定後端 v1 資料逐位元組一致，原有四卡及強調樣式完整渲染', async () => {
+    const backup = await readFile(new URL('../src/data/booking_notice_v1.json', import.meta.url));
+    assert.equal(createHash('sha256').update(backup).digest('hex'), '87d15b81bfe745ae488c25d5589d077ad2294610b68e241551591cac8f580eb8');
+    const { BookingNoticeContent } = await loadBookingNoticeComponents();
+    const markup = renderToStaticMarkup(createElement(BookingNoticeContent, { content: defaultBookingNotice }));
+    for (const text of ['晚間加班時段說明', '預約變更相關', '攜伴小提醒', '攜帶外食', '19:30', '20:00', '1000／項目']) {
+      assert.ok(markup.includes(text));
+    }
+    assert.equal((markup.match(/<section/g) ?? []).length, 4);
+    assert.equal((markup.match(/bg-\[#FFF8F8\]/g) ?? []).length, 2);
+    assert.equal((markup.match(/bg-gray-50/g) ?? []).length, 2);
+    assert.match(markup, /font-bold text-gray-900 underline">提前 2–3 天/);
+    assert.match(markup, /font-bold text-red-500">當日改時間/);
+    assert.match(markup, /font-medium text-red-500">無故放鳥/);
+
+    const literal = bookingNotice('<b>文字標題</b>', '<img src=x onerror=alert(1)>\n<em>正文</em>');
+    const safe = renderToStaticMarkup(createElement(BookingNoticeContent, { content: literal }));
+    assert.match(safe, /&lt;b&gt;文字標題&lt;\/b&gt;/);
+    assert.match(safe, /&lt;img src=x onerror=alert\(1\)&gt;\n&lt;em&gt;正文&lt;\/em&gt;/);
+    assert.doesNotMatch(safe, /<img\s|<b>|<em>/);
+  });
+
+  test('資料管理店長可開啟預約注意事項，員工沒有入口也不掛載編輯器', async t => {
+    const { AdminManagement, testHooks } = await loadReplyComponents();
+    const mounted = mountHookComponent(t, AdminManagement, testHooks);
+    const props = { pendingCount: 0, refreshPendingCount() {} };
+    testHooks.useAuth = () => ({ user: manager });
+    assert.equal(componentNamed(mounted.render(props), 'BookingNoticeSettings'), undefined);
+    buttonText(mounted.render(props), '預約注意事項').props.onClick();
+    assert.ok(componentNamed(mounted.render(props), 'BookingNoticeSettings'));
+    testHooks.useAuth = () => ({ user });
+    assert.equal(buttonText(mounted.render(props), '預約注意事項'), undefined);
+    assert.equal(componentNamed(mounted.render(props), 'BookingNoticeSettings'), undefined);
+  });
+
+  test('首頁和分店路由解析店別，無效與缺少 ID 不會進入預約流程', async () => {
+    const { AppRoutes, testHooks } = await loadBookingNoticeComponents();
+    testHooks.useAuth = () => ({ isAuthenticated: false, user: null });
+    testHooks.RouteBookingPage = ({ shopId }) => createElement('p', null, '店別 ' + shopId);
+    const render = pathname => renderToStaticMarkup(createElement(MemoryRouter, { initialEntries: [pathname] }, createElement(AppRoutes)));
+    assert.match(render('/?liff.state=foo'), /店別 1/);
+    assert.match(render('/appointment/18?code=foo'), /店別 18/);
+    assert.match(render('/appointment/9223372036854775807'), /店別 9223372036854775807/);
+    for (const pathname of ['/appointment', '/appointment/', '/appointment/no', '/appointment/0',
+      '/appointment/-1', '/appointment/1.5', '/appointment/9223372036854775808', '/appointment/1/2']) {
+      const markup = render(pathname);
+      assert.match(markup, /找不到此預約門市/, pathname);
+      assert.doesNotMatch(markup, /店別 /, pathname);
+    }
+    assert.equal(requests.length, 0);
+  });
+
+  test('店長編輯即時驗證字數與預覽，寫入失敗保留草稿，恢復需確認並使用已載入預設', async t => {
+    const { BookingNoticeSettings, testHooks } = await loadBookingNoticeComponents();
+    const editor = mountHookComponent(t, BookingNoticeSettings, testHooks);
+    const published = bookingNotice('公告', '已發布文案');
+    const original = bookingNotice('預設', '預設文案');
+    const data = { content: published, default_content: original, limits: bookingNoticeLimits, is_customized: true, updated_at: updatedAt };
+    const render = () => {
+      const tree = editor.render();
+      editor.flushEffects();
+      return tree;
+    };
+    const fields = (tree, type) => findRenderedElements(tree, element => element.type === type);
+    const edit = (type, value) => fields(render(), type)[0].props.onChange({ target: { value } });
+    const path = 'admin/booking-notice/';
+    assert.match(renderToStaticMarkup(render()), /載入預約注意事項中/);
+    takeRequest(path).respond(data);
+    await setImmediate();
+    let tree = render();
+    assert.match(renderToStaticMarkup(tree), /已自訂/);
+    assert.equal(buttonText(tree, '儲存變更').props.disabled, true);
+
+    edit('input', '草稿');
+    edit('textarea', '💅'.repeat(1995) + '\r\n');
+    tree = render();
+    const preview = componentNamed(tree, 'BookingNoticeContent');
+    assert.equal(preview.props.content.title, '草稿');
+    assert.equal(componentNamed(tree, 'BookingNoticeConfirmation').props.onConfirm, undefined);
+    assert.match(renderToStaticMarkup(tree), /2,000 \/ 2,000 字/);
+    assert.equal(buttonText(tree, '儲存變更').props.disabled, false);
+    edit('textarea', '💅'.repeat(1996) + '\r\n');
+    assert.equal(buttonText(render(), '儲存變更').props.disabled, true);
+
+    edit('textarea', '預覽草稿\r\n第二行');
+    const submit = render().props.onSubmit;
+    const saving = submit({ preventDefault() {} });
+    await submit({ preventDefault() {} });
+    const put = takeRequest(path);
+    assert.equal(put.config.method, 'put');
+    assert.deepEqual(JSON.parse(put.config.data), { content: bookingNotice('草稿', '預覽草稿\n第二行') });
+    assert.equal(fields(render(), 'fieldset')[0].props.disabled, true);
+    assert.equal(requests.length, 0);
+    put.reject(400, { content: { sections: [{ blocks: [{ segments: [{ text: ['後端欄位錯誤'] }] }] }] } });
+    await saving;
+    tree = render();
+    assert.equal(fields(tree, 'textarea')[0].props.value, '預覽草稿\r\n第二行');
+    assert.equal(fields(tree, 'textarea')[0].props['aria-invalid'], true);
+    assert.match(renderToStaticMarkup(tree), /後端欄位錯誤/);
+    assert.equal(componentNamed(tree, 'BookingNoticeContent').props.content.title, '草稿');
+
+    const savedContent = bookingNotice('草稿', '預覽草稿\n第二行');
+    const retrySave = tree.props.onSubmit({ preventDefault() {} });
+    takeRequest(path).respond({ ...data, content: savedContent });
+    await retrySave;
+    assert.match(renderToStaticMarkup(render()), /已儲存預約注意事項/);
+    assert.equal(buttonText(render(), '儲存變更').props.disabled, true);
+
+    let confirm = false;
+    mockBrowserProperty(t, 'window', { confirm(message) {
+      assert.match(message, /移除已發布的本店自訂文案.*清除未儲存的草稿/);
+      return confirm;
+    } });
+    edit('input', '還原前草稿');
+    await buttonText(render(), '恢復系統預設').props.onClick();
+    assert.equal(requests.length, 0);
+    assert.equal(fields(render(), 'input')[0].props.value, '還原前草稿');
+    confirm = true;
+    const failedReset = buttonText(render(), '恢復系統預設').props.onClick();
+    assert.equal(fields(render(), 'fieldset')[0].props.disabled, true);
+    const deletion = takeRequest(path);
+    assert.equal(deletion.config.method, 'delete');
+    deletion.reject(500);
+    await failedReset;
+    assert.equal(fields(render(), 'input')[0].props.value, '還原前草稿');
+    assert.match(renderToStaticMarkup(render()), /無法恢復系統預設/);
+    const reset = buttonText(render(), '恢復系統預設').props.onClick();
+    takeRequest(path).respond('');
+    await reset;
+    const restored = render();
+    assert.deepEqual(componentNamed(restored, 'BookingNoticeContent').props.content, original);
+    assert.match(renderToStaticMarkup(restored), /使用系統預設/);
+    assert.equal(buttonText(restored, '恢復系統預設').props.disabled, true);
+    assert.equal(requests.length, 0);
+  });
+
+  test('結構化編輯器可新增、排序、移除卡片及編輯各種區塊', async () => {
+    const fields = await loadComponent('settings/BookingNoticeEditorFields.jsx');
+    let content = bookingNotice('公告');
+    const render = () => createElement(fields, { content, onChange: value => { content = value; }, errors: {}, limits: bookingNoticeLimits });
+    const by = match => findRenderedElements(render(), match);
+    const click = text => by(element => element.type === 'button' && element.props.children === text)[0].props.onClick();
+    click('新增區塊');
+    by(element => element.type === 'input').at(-1).props.onChange({ target: { value: '第二區' } });
+    by(element => element.type === 'select').at(-2).props.onChange({ target: { value: 'accent' } });
+    by(element => element.props['aria-label'] === '區塊 2 上移')[0].props.onClick();
+    assert.equal(content.sections[0].title, '第二區');
+    assert.equal(content.sections[0].tone, 'accent');
+    click('新增條列');
+    click('新增條列項目');
+    click('新增醒目提醒');
+    const blocks = content.sections[0].blocks;
+    assert.deepEqual(blocks.map(block => block.type), ['paragraph', 'list', 'callout']);
+    assert.equal(blocks[1].items.length, 2);
+    by(element => element.type === 'select')[1].props.onChange({ target: { value: 'underline' } });
+    assert.equal(content.sections[0].blocks[0].segments[0].style, 'underline');
+    by(element => element.props['aria-label'] === '移除 區塊 1')[0].props.onClick();
+    assert.deepEqual(content, bookingNotice('公告'));
+    assert.equal(by(element => element.props['aria-label'] === '移除 區塊 1')[0].props.disabled, true);
+  });
+
+  const openBooking = (t, BookingFlow, testHooks) => {
+    const mounted = mountHookComponent(t, BookingFlow, testHooks);
+    mockBrowserProperty(t, 'document', { addEventListener() {}, removeEventListener() {} });
+    mockBrowserProperty(t, 'navigator', {});
+    testHooks.useLiffAuth = () => ({
+      isLiffLoading: false, liffError: null,
+      liffUser: { isLoggedIn: true, lineUid: 'U-booking', lineDisplayName: '顧客', email: '' },
+    });
+    const render = (shopId, onRetry) => {
+      const tree = mounted.render({ shopId, onRetry });
+      mounted.flushEffects();
+      return tree;
+    };
+    return { ...mounted, render };
+  };
+
+  test('公開注意事項逾時或格式錯誤時使用備援，缺店與無法確認分別提示', async t => {
+    const { BookingFlow, BookingNoticeModal, testHooks } = await loadBookingNoticeComponents();
+    const flow = openBooking(t, BookingFlow, testHooks);
+    const modal = mountHookComponent(t, BookingNoticeModal, testHooks);
+    const retry = t.mock.fn();
+    for (const outcome of ['timeout', 'malformed', 'missing', 'unconfirmed', 'empty']) {
+      flow.render('18', retry);
+      const notice = takeRequest('public/shops/18/booking-notice/');
+      const providers = takeRequest('providers/');
+      assert.equal(notice.config.timeout, 3000);
+      assert.equal(notice.authorization, undefined);
+      if (outcome === 'timeout' || outcome === 'malformed') {
+        providers.respond([{ id: 41, name: '設計師' }]);
+        if (outcome === 'timeout') notice.timeout();
+        else notice.respond({ content: { title: '無效結構', sections: [] } });
+        await setImmediate();
+        const element = componentNamed(flow.render('18', retry), 'BookingNoticeModal');
+        assert.ok(element, outcome);
+        assert.deepEqual(componentNamed(modal.render(element.props), 'BookingNoticeContent').props.content, defaultBookingNotice);
+      } else {
+        if (outcome === 'missing') notice.reject(404, { detail: '找不到指定的店家。', code: 'shop_not_found' });
+        else if (outcome === 'unconfirmed') notice.reject(503);
+        else notice.respond({ content: defaultBookingNotice });
+        providers.respond([]);
+        await setImmediate();
+        const tree = flow.render('18', retry);
+        const message = componentNamed(tree, 'BookingShopMessage');
+        assert.equal(message.props.status, outcome);
+        assert.equal(componentNamed(tree, 'BookingNoticeModal'), undefined);
+        const markup = renderToStaticMarkup(tree);
+        if (outcome === 'missing') {
+          assert.match(markup, /找不到此預約門市/);
+          assert.equal(message.props.onRetry, undefined);
+        } else {
+          assert.match(markup, outcome === 'empty' ? /此門市目前沒有可預約的服務人員/ : /無法確認門市，請重試/);
+          assert.equal(message.props.onRetry, retry);
+        }
+      }
+      assert.equal(requests.length, 0);
+      flow.unmount();
+      modal.unmount();
+    }
+  });
+
+  test('晚到的注意事項不換版，預約 API 依同一店別查詢並在切店時重置與取消舊請求', async t => {
+    const { BookingFlow, BookingPage, BookingNoticeModal, testHooks } = await loadBookingNoticeComponents();
+    const flow = openBooking(t, BookingFlow, testHooks);
+    const wrapper = mountHookComponent(t, BookingPage, testHooks);
+    assert.notEqual(wrapper.render({ shopId: '18' }).key, wrapper.render({ shopId: '29' }).key);
+    const modal = mountHookComponent(t, BookingNoticeModal, testHooks);
+    const render = () => flow.render('18');
+    const provider = { id: 41, name: '門市設計師' };
+    const service = { id: 7, name: '服務', category: 'HAND' };
+    const scopedRequest = path => {
+      const request = takeRequest(path);
+      assert.equal(request.config.params.shop_id, '18', path);
+      assert.equal(request.authorization, undefined, path);
+      return request;
+    };
+
+    render();
+    const lateNotice = takeRequest('public/shops/18/booking-notice/');
+    scopedRequest('providers/').respond([provider]);
+    await setImmediate();
+    let tree = render();
+    assert.equal(findElements(tree, element => element.type === 'main')[0].props.inert, true);
+    const view = () => modal.render(componentNamed(render(), 'BookingNoticeModal').props);
+    let shown = view();
+    assert.deepEqual(componentNamed(shown, 'BookingNoticeContent').props.content, defaultBookingNotice);
+    assert.equal(componentNamed(shown, 'BookingNoticeConfirmation').props.agreed, false);
+    componentNamed(shown, 'BookingNoticeConfirmation').props.onAgreementChange(true);
+    lateNotice.respond({ content: bookingNotice('門市 18 文案') });
+    await setImmediate();
+    shown = view();
+    assert.deepEqual(componentNamed(shown, 'BookingNoticeContent').props.content, defaultBookingNotice);
+    assert.equal(componentNamed(shown, 'BookingNoticeConfirmation').props.agreed, true);
+    componentNamed(shown, 'BookingNoticeConfirmation').props.onConfirm();
+
+    const contact = () => componentNamed(render(), 'BookingContactStep').props;
+    contact().onInputChange({ target: { name: 'name', value: '測試顧客' } });
+    contact().onInputChange({ target: { name: 'phone', value: '0912345678' } });
+    contact().onSubmit({ preventDefault() {} });
+    const servicesPending = componentNamed(render(), 'BookingProviderStep').props.onSelectProvider(provider);
+    scopedRequest('providers/41/services/').respond([service]);
+    await servicesPending;
+    const serviceStep = () => componentNamed(render(), 'BookingServiceStep').props;
+    serviceStep().onToggle(service);
+    serviceStep().onContinue();
+    componentNamed(render(), 'BookingAddonStep').props.onContinue();
+    render();
+
+    const date = formatDateKey(addCalendarDays(getTaipeiDate(), 1));
+    const start = date + 'T11:30:00+08:00';
+    const month = scopedRequest('providers/41/month_availability/');
+    assert.deepEqual(month.config.params['service_ids[]'], [service.id]);
+    month.respond({ month_status: { [date]: 'AVAILABLE' } });
+    await setImmediate();
+    render();
+    const slots = scopedRequest('providers/41/available_slots/');
+    assert.equal(slots.config.params.date, date);
+    slots.respond([{ start_time: start, end_time: date + 'T12:00:00+08:00' }]);
+    await setImmediate();
+    componentNamed(render(), 'BookingCalendarStep').props.onSelectSlot(start);
+    const booking = componentNamed(render(), 'BookingSummary').props.onSubmit();
+    const appointment = scopedRequest('appointments/');
+    assert.equal(appointment.config.method, 'post');
+    const payload = JSON.parse(appointment.config.data);
+    assert.equal(payload.provider_id, provider.id);
+    assert.equal(payload.customer_name, '測試顧客');
+    assert.equal(payload.shop_id, undefined);
+    flow.unmount();
+    modal.unmount();
+    assert.equal(appointment.config.signal.aborted, true);
+    appointment.respond({ id: 73 });
+    await booking;
+
+    flow.render('29');
+    const newNotice = takeRequest('public/shops/29/booking-notice/');
+    const noProvidersYet = takeRequest('providers/');
+    assert.equal(noProvidersYet.config.params.shop_id, '29');
+    flow.unmount();
+    assert.equal(newNotice.config.signal.aborted, true);
+    assert.equal(noProvidersYet.config.signal.aborted, true);
+    newNotice.respond({ content: bookingNotice('已取消的舊回應') });
+    noProvidersYet.respond([{ id: 99 }]);
+
+    flow.render('29');
+    const content = bookingNotice('門市 29 文案');
+    takeRequest('public/shops/29/booking-notice/').respond({ content });
+    takeRequest('providers/').respond([{ id: 61, name: '另一門市設計師' }]);
+    await setImmediate();
+    tree = flow.render('29');
+    const current = modal.render(componentNamed(tree, 'BookingNoticeModal').props);
+    assert.deepEqual(componentNamed(current, 'BookingNoticeContent').props.content, content);
+    assert.equal(componentNamed(current, 'BookingNoticeConfirmation').props.agreed, false);
+    assert.equal(componentNamed(tree, 'BookingContactStep').props.localForm.name, '');
+    assert.equal(componentNamed(tree, 'BookingContactStep').props.localForm.phone, '');
+    assert.equal(componentNamed(tree, 'BookingServiceStep'), undefined);
+    assert.equal(componentNamed(tree, 'BookingCalendarStep'), undefined);
+    assert.equal(requests.length, 0);
   });
 
   test('待確認紅點 0 筆隱藏，1 至 99 筆顯示數字，100 筆起顯示 99+', async () => {
@@ -2361,6 +2769,7 @@ describe('JWT 請求與工作階段', () => {
       ['get', '/api/providers/41/services/'],
       ['get', 'providers/41/month_availability/?month=2'],
       ['get', 'providers/41/available_slots/'],
+      ['get', 'public/shops/18/booking-notice/'],
       ['post', 'appointments/'],
       ['post', 'auth/login/'],
       ['post', 'auth/refresh/'],
@@ -2371,6 +2780,9 @@ describe('JWT 請求與工作階段', () => {
       ['patch', 'providers/41/'],
       ['delete', 'providers/41/'],
       ['get', 'appointments/'],
+      ['get', 'admin/booking-notice/'],
+      ['put', 'admin/booking-notice/'],
+      ['delete', 'admin/booking-notice/'],
     ];
     const done = [...anonymous, ...secured].map(([method, url]) => http({
       method, url, headers: { authorization: 'Bearer caller-token' },
@@ -2384,7 +2796,7 @@ describe('JWT 請求與工作階段', () => {
   });
 
   test('登入密碼錯誤與公開請求的 401 不觸發刷新', async () => {
-    for (const [method, url] of [['post', 'auth/login/'], ['get', 'providers/']]) {
+    for (const [method, url] of [['post', 'auth/login/'], ['get', 'providers/'], ['get', 'public/shops/18/booking-notice/']]) {
       const result = http({ method, url });
       requests.at(-1).reject(401, { detail: '驗證失敗' });
       await assert.rejects(result, error => error.response?.status === 401);
