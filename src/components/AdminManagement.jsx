@@ -7,6 +7,7 @@ import PendingAppointmentBadge from './PendingAppointmentBadge';
 import ServiceManagement from './ServiceManagement';
 import ProviderManagement from './ProviderManagement';
 import DesignPriceSettings from './settings/DesignPriceSettings'; 
+import ReplyTemplateSettings from './settings/ReplyTemplateSettings';
 
 const AdminManagement = ({ pendingCount, refreshPendingCount }) => {
   const { user } = useAuth();
@@ -56,6 +57,13 @@ const AdminManagement = ({ pendingCount, refreshPendingCount }) => {
         >
           {canManageShop ? '設計款價目設定' : '設計款價目'}
         </button>
+        {canManageShop && <button
+          type="button"
+          onClick={() => selectTab('reply_templates')}
+          className={`px-4 py-2 rounded-lg font-bold text-xs transition-all shrink-0 ${activeTab === 'reply_templates' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
+        >
+          回覆範本
+        </button>}
       </div>
 
       {/* 分流渲染區塊 */}
@@ -64,6 +72,7 @@ const AdminManagement = ({ pendingCount, refreshPendingCount }) => {
         {canManageShop && activeTab === 'providers' && <ProviderManagement shopId={shopId} />}
         {canManageShop && activeTab === 'services' && <ServiceManagement />}
         {activeTab === 'design_prices' && <DesignPriceSettings canManageShop={canManageShop} />}
+        {canManageShop && activeTab === 'reply_templates' && <ReplyTemplateSettings />}
       </div>
     </div>
   );

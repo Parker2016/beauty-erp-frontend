@@ -9,7 +9,10 @@ import { runnerImport } from 'vite';
 import { getCalendarEventKey, getCalendarProviderLabel, getDashboardDateRange, getDashboardPeriodMetrics, getSelectedCalendarEvent } from '../src/utils/adminDashboard.js';
 import { canEditCalendarAppointment, canEditCalendarScheduleBlock, getAdminPermissions, getAppointmentEditableFields, getShiftPermissions } from '../src/utils/adminPermissions.js';
 import { buildAppointmentPatch, getAppointmentEditForm } from '../src/utils/appointmentEdit.js';
-import { buildAppointmentReply } from '../src/utils/appointmentReply.js';
+import {
+  APPOINTMENT_CONFIRMATION_KEY, APPOINTMENT_REPLY_VARIABLES, buildAppointmentReply, getAppointmentReplyValues,
+  getUnknownReplyVariables, insertReplyVariable, renderReplyTemplate,
+} from '../src/utils/appointmentReply.js';
 import { APPOINTMENT_STATUSES, getAppointmentStatus, isAppointmentStatus } from '../src/utils/appointmentStatus.js';
 import { groupServiceItems, toggleBookingService } from '../src/utils/bookingServices.js';
 import { getApiErrorMessage } from '../src/utils/error.js';
@@ -274,6 +277,109 @@ test('預約回覆範本在服務人員名稱缺漏時省略該行，不留下�
   }
 });
 
+test('預約確認系統預設逐字保留地址、停車連結、換行及表單時間', () => {
+  const expected = [
+    '您好，已為您確認並保留預約時段',
+    '',
+    '📅 預約時間：2030/2/15 (五) 13:30',
+    '👤 服務人員：小安',
+    '💅 施作項目：手部單色 ＋ 加購:延甲',
+    '',
+    '📍 工作室地址：',
+    '臺南市東區林森路一段145號',
+    '',
+    '【交通與停車資訊】',
+    '🛵 機車：可停在店前騎樓，不擋到出入口有位子即可停放',
+    '🚗 汽車：附近有兩個收費停車場',
+    '🅿️ https://maps.app.goo.gl/kZbFrpWMhmABUMKa8?g_st=ic',
+    '🅿️ https://maps.app.goo.gl/XcofuVypc1USiZeb8?g_st=ic',
+    '',
+    '⚠️ 溫馨提醒：',
+    '・當日預約保留 10 分鐘，若超時將自動取消',
+    '・若需更改時間請提前 2–3 天告知',
+    '',
+    '期待當天為您服務 ♡',
+  ].join('\n');
+
+  assert.equal(buildAppointmentReply({
+    start_time: '2030-02-14T13:30:00+08:00', provider_name: ' 小安 ',
+    services: [{ name: '手部單色' }], addons: [{ name: '延甲' }],
+  }, '2030-02-15T13:30'), expected);
+
+  assert.equal(buildAppointmentReply({ service_name: '舊版服務' }, ''), expected
+    .replace('2030/2/15 (五) 13:30', '預約時段確認中')
+    .replace('👤 服務人員：小安\n', '')
+    .replace('手部單色 ＋ 加購:延甲', '舊版服務'));
+});
+
+test('回覆變數只做單輪字面替換，保留未知變數、一般大括號與原有空行', () => {
+  const values = getAppointmentReplyValues({
+    customer: { name: '<林$&{{shop_name}}>' },
+    provider_name: '',
+    memo: '[客人客製備註]\n無',
+    final_price: 0,
+  }, '2030-02-15T13:30', { shopName: '範例工作室' });
+  const content = [
+    '{{customer_name}} {{customer_name}} {店內用} {{{shop_name}}}',
+    '人員：{{provider_name}}',
+    '實收：{{final_price}}',
+    '日期：{{appointment_date}} 上午標記 {{appointment_time}} {{provider_name}}',
+    '備註：{{customer_note}}',
+    '',
+    '{{custmer_name}} {{constructor}} {{provider_name}}',
+    '{{shop_name}}',
+  ].join('\r\n');
+  assert.equal(renderReplyTemplate(content, values), [
+    '<林$&{{shop_name}}> <林$&{{shop_name}}> {店內用} {{{shop_name}}}',
+    '實收：NT$ 0',
+    '日期：2030/2/15 (五) 上午標記 13:30 ',
+    '',
+    '{{custmer_name}} {{constructor}} ',
+    '範例工作室',
+  ].join('\n'));
+  assert.deepEqual(getUnknownReplyVariables(content + ' {{custmer_name}}'), ['custmer_name', 'constructor']);
+  assert.equal(renderReplyTemplate('{{shop_name}} {{customer_name}}', values, {
+    customer_name: '顧客姓名',
+  }), '{{shop_name}} <林$&{{shop_name}}>');
+});
+
+test('回覆備註只使用可辨識的顧客備註區段，省略聯絡資料與缺值', () => {
+  const contact = '[客戶聯絡資料]\r\n姓名: 林小姐\r\nLINE 暱稱: 林\r\n電話: 0912345678\r\nEmail: lin@example.test\r\n生日: 1990-02-15';
+  const memo = contact + '\r\n\r\n[客人客製備註]\r\n希望保留短方形\r\n\r\n第二段';
+  assert.equal(getAppointmentReplyValues({ memo }, '').customer_note, '希望保留短方形\n\n第二段');
+  assert.equal(getAppointmentReplyValues({ memo: '[客人客製備註]\n保留短方形\n' + contact }, '').customer_note, '保留短方形');
+  assert.equal(getAppointmentReplyValues({ memo: '[客人客製備註]\n電話: 0912345678\nEmail: lin@example.test' }, '').customer_note, '');
+  for (const oldMemo of [undefined, '', contact, '舊版自由格式\n電話: 0912345678', contact + '\n\n[客人客製備註]\n 無 ']) {
+    assert.equal(getAppointmentReplyValues({ memo: oldMemo }, '').customer_note, '');
+  }
+  for (const finalPrice of [null, '', '  ', 'foo', '1.5', false, Infinity, '0x60']) {
+    assert.equal(getAppointmentReplyValues({ final_price: 200 }, '', { finalPrice }).final_price, '');
+  }
+});
+
+test('只含缺值的客製回覆改用系統預設，預設也無法渲染時使用前端內建文字', () => {
+  const template = {
+    content: '備註：{{customer_note}}\n金額：{{final_price}}',
+    default_content: '本店預設 {{customer_name}}',
+    variables: APPOINTMENT_REPLY_VARIABLES,
+  };
+  const detail = { customer_name: '林小姐' };
+  assert.equal(buildAppointmentReply(detail, '', { template }), '本店預設 林小姐');
+  assert.equal(buildAppointmentReply(detail, '', { template, finalPrice: '0' }), '金額：NT$ 0');
+  assert.equal(buildAppointmentReply(detail, '', {
+    template: { ...template, default_content: '{{provider_name}}' },
+  }), buildAppointmentReply(detail, ''));
+});
+
+test('插入變數保留文字，並回傳插入或取代選取範圍後的游標', () => {
+  assert.deepEqual(insertReplyVariable('💅你好', 'customer_name', 2, 2), {
+    content: '💅{{customer_name}}你好', caret: '💅{{customer_name}}'.length,
+  });
+  assert.deepEqual(insertReplyVariable('你好 小姐\n歡迎', 'customer_name', 3, 5), {
+    content: '你好 {{customer_name}}\n歡迎', caret: '你好 {{customer_name}}'.length,
+  });
+});
+
 test('共用預約狀態只提供三種選項，未知值一律使用中性標籤與樣式', () => {
   const options = Object.entries(APPOINTMENT_STATUSES).map(([value, { label }]) => [value, label]);
   assert.deepEqual(options, [
@@ -502,6 +608,7 @@ describe('JWT 請求與工作階段', () => {
         respond: data => resolve(response(200, data)),
         reject: (status, data = {}) => reject(Object.assign(new Error(`HTTP ${status}`), { config, response: response(status, data) })),
         timeout: () => reject(Object.assign(new Error('Mock timeout'), { code: 'ECONNABORTED', config })),
+        networkError: () => reject(Object.assign(new Error('Mock network error'), { code: 'ERR_NETWORK', config })),
       });
     });
   });
@@ -529,6 +636,151 @@ describe('JWT 請求與工作階段', () => {
     assert.equal(request?.config.url, url);
     return request;
   };
+
+  const replyTemplatesPath = 'admin/reply-templates/';
+  const replyTemplatePath = replyTemplatesPath + APPOINTMENT_CONFIRMATION_KEY + '/';
+  const defaultReplyTemplate = {
+    template_key: APPOINTMENT_CONFIRMATION_KEY,
+    label: '顧客確認回覆範本',
+    content: '系統原文 {{customer_name}}',
+    default_content: '系統原文 {{customer_name}}',
+    is_customized: false,
+    updated_at: null,
+    max_length: 2000,
+    variables: APPOINTMENT_REPLY_VARIABLES,
+  };
+  const updatedAt = '2030-02-15T13:30:00+08:00';
+  const customReplyTemplate = (content) => ({
+    ...defaultReplyTemplate, content, is_customized: true, updated_at: updatedAt,
+  });
+  const startTemplateSession = (viewer) => {
+    session.startSession({ user: viewer, access: 'template-' + viewer.id, refresh: 'template-refresh' });
+  };
+  const replyList = (template, shopId = manager.shop_id) => ({ shop_id: shopId, templates: [template] });
+
+  test('兩個範本讀取者共用同店 GET，店長寫入成功即更新快取並丟棄較舊讀取', async () => {
+    const { replyTemplates } = await import('../src/utils/replyTemplates.js');
+    startTemplateSession(manager);
+    const { scopeKey } = replyTemplates.getSnapshot();
+
+    const initial = replyTemplates.reload();
+    assert.equal(replyTemplates.reload(), initial);
+    const initialRequest = takeRequest(replyTemplatesPath);
+    assert.equal(initialRequest.authorization, 'Bearer template-' + manager.id);
+    assert.equal(initialRequest.config.params, undefined);
+    assert.equal(replyTemplates.getSnapshot().isLoading, true);
+    initialRequest.respond(replyList(defaultReplyTemplate));
+    await initial;
+
+    const staleLoad = replyTemplates.reload();
+    const staleRequest = takeRequest(replyTemplatesPath);
+    const saving = replyTemplates.save(scopeKey, APPOINTMENT_CONFIRMATION_KEY, '本店 {{customer_name}}');
+    assert.equal(replyTemplates.getSnapshot().pendingKey, APPOINTMENT_CONFIRMATION_KEY);
+    assert.equal(await replyTemplates.save(scopeKey, APPOINTMENT_CONFIRMATION_KEY, '重複寫入'), false);
+    const put = takeRequest(replyTemplatePath);
+    assert.equal(put.config.method, 'put');
+    assert.deepEqual(JSON.parse(put.config.data), { content: '本店 {{customer_name}}' });
+    assert.equal(requests.length, 0);
+    put.respond({
+      template_key: APPOINTMENT_CONFIRMATION_KEY, shop_id: manager.shop_id,
+      content: '本店 {{customer_name}}', is_customized: true, updated_at: updatedAt,
+    });
+    assert.equal(await saving, true);
+    assert.equal(staleRequest.config.signal.aborted, true);
+    staleRequest.respond(replyList(defaultReplyTemplate));
+    await staleLoad;
+    let [template] = replyTemplates.getSnapshot().templates;
+    assert.deepEqual(template, customReplyTemplate('本店 {{customer_name}}'));
+
+    const staleResetLoad = replyTemplates.reload();
+    const staleResetGet = takeRequest(replyTemplatesPath);
+    const resetting = replyTemplates.reset(scopeKey, APPOINTMENT_CONFIRMATION_KEY);
+    const reset = takeRequest(replyTemplatePath);
+    assert.equal(reset.config.method, 'delete');
+    assert.equal(reset.config.data, undefined);
+    reset.respond('');
+    assert.equal(await resetting, true);
+    assert.equal(staleResetGet.config.signal.aborted, true);
+    [template] = replyTemplates.getSnapshot().templates;
+    assert.deepEqual(template, defaultReplyTemplate);
+    assert.equal(replyTemplates.getSnapshot().isLoading, true);
+    const refreshing = replyTemplates.reload();
+    takeRequest(replyTemplatesPath).respond(replyList(defaultReplyTemplate));
+    await refreshing;
+    staleResetGet.respond(replyList(customReplyTemplate('較舊客製文案')));
+    await staleResetLoad;
+    assert.deepEqual(replyTemplates.getSnapshot().templates, [defaultReplyTemplate]);
+  });
+
+  test('範本快取在登出及換店時清除，舊店讀寫回應和舊頁面操作均失效', async () => {
+    const { replyTemplates } = await import('../src/utils/replyTemplates.js');
+    startTemplateSession(manager);
+    const initial = replyTemplates.reload();
+    takeRequest(replyTemplatesPath).respond(replyList(customReplyTemplate('舊店文案')));
+    await initial;
+    const { scopeKey } = replyTemplates.getSnapshot();
+    const oldLoad = replyTemplates.reload();
+    const oldGet = takeRequest(replyTemplatesPath);
+    const oldSave = replyTemplates.save(scopeKey, APPOINTMENT_CONFIRMATION_KEY, '舊店儲存');
+    const oldPut = takeRequest(replyTemplatePath);
+    session.clearSession();
+    assert.equal(replyTemplates.getSnapshot().scopeKey, null);
+    assert.deepEqual(replyTemplates.getSnapshot().templates, []);
+    assert.equal(oldGet.config.signal.aborted, true);
+
+    const otherShop = { ...manager, shop_id: 99 };
+    startTemplateSession(otherShop);
+    const currentLoad = replyTemplates.reload();
+    takeRequest(replyTemplatesPath).respond(replyList(customReplyTemplate('新店文案'), otherShop.shop_id));
+    await currentLoad;
+    oldGet.respond(replyList(customReplyTemplate('逾時舊店')));
+    oldPut.respond({
+      template_key: APPOINTMENT_CONFIRMATION_KEY, shop_id: manager.shop_id,
+      content: '舊店儲存', is_customized: true, updated_at: updatedAt,
+    });
+    await oldLoad;
+    assert.equal(await oldSave, false);
+    assert.equal(await replyTemplates.reset(scopeKey, APPOINTMENT_CONFIRMATION_KEY), false);
+    assert.deepEqual(replyTemplates.getSnapshot().templates, [customReplyTemplate('新店文案')]);
+    assert.equal(requests.length, 0);
+
+    startTemplateSession({ ...user, shop_id: otherShop.shop_id });
+    assert.deepEqual(replyTemplates.getSnapshot().templates, []);
+  });
+
+  test('員工可載入店長文案，錯誤標示可供 Modal 降級、重試後恢復客製範本', async () => {
+    const { replyTemplates } = await import('../src/utils/replyTemplates.js');
+    startTemplateSession(user);
+    const { scopeKey } = replyTemplates.getSnapshot();
+    const initial = replyTemplates.reload();
+    takeRequest(replyTemplatesPath).respond(replyList(customReplyTemplate('員工可複製')));
+    await initial;
+    assert.equal(await replyTemplates.save(scopeKey, APPOINTMENT_CONFIRMATION_KEY, '不允許'), false);
+    assert.equal(await replyTemplates.reset(scopeKey, APPOINTMENT_CONFIRMATION_KEY), false);
+    assert.equal(requests.length, 0);
+
+    for (const respond of [
+      request => request.timeout(),
+      request => request.networkError(),
+      request => request.reject(404),
+      request => request.reject(500),
+      request => request.respond(replyList(customReplyTemplate('跨店格式'), 99)),
+      request => request.respond({ shop_id: user.shop_id, templates: [{ bad: 'shape' }] }),
+      request => request.respond(replyList({ ...defaultReplyTemplate, variables: {} })),
+    ]) {
+      const reloading = replyTemplates.reload();
+      respond(takeRequest(replyTemplatesPath));
+      await reloading;
+      assert.ok(replyTemplates.getSnapshot().error);
+      assert.equal(replyTemplates.getSnapshot().isLoading, false);
+      assert.deepEqual(replyTemplates.getSnapshot().templates, [customReplyTemplate('員工可複製')]);
+    }
+    const recovering = replyTemplates.reload();
+    takeRequest(replyTemplatesPath).respond(replyList(customReplyTemplate('更新的店長文案')));
+    await recovering;
+    assert.equal(replyTemplates.getSnapshot().error, null);
+    assert.deepEqual(replyTemplates.getSnapshot().templates, [customReplyTemplate('更新的店長文案')]);
+  });
 
   test('待確認計數只送狀態與最小頁大小，並安全解析 count', async () => {
     const { adminService } = await import('../src/services/admin.js');
@@ -1576,6 +1828,259 @@ describe('JWT 請求與工作階段', () => {
     });
     return found;
   };
+
+  const loadReplyComponents = async () => {
+    const entry = 'virtual:reply-components';
+    const hooks = 'virtual:reply-component-hooks';
+    const components = {
+      '/AdminManagement.jsx': 'AdminManagement',
+      '/settings/ReplyTemplateSettings.jsx': 'ReplyTemplateEditor',
+      '/AppointmentEditModal.jsx': 'AppointmentEditor',
+    };
+    const result = await runnerImport(entry, {
+      ...componentRunnerConfig,
+      plugins: [{
+        name: 'test-reply-component-events',
+        enforce: 'pre',
+        resolveId: id => id === entry || id === hooks ? '\0' + id : undefined,
+        load: id => {
+          if (id === '\0' + hooks) {
+            return 'export const testHooks = {};\n'
+              + ['useState', 'useRef', 'useId', 'useEffect', 'useLayoutEffect', 'useReplyTemplates', 'useAuth']
+                .map(name => 'export const ' + name + ' = (...args) => testHooks.' + name + '(...args);').join('\n');
+          }
+          if (id === '\0' + entry) return [
+            'export { testHooks } from "' + hooks + '";',
+            'export { adminService } from "/src/services/admin.js";',
+            'export { replyTemplates } from "/src/utils/replyTemplates.js";',
+            'export { default as ReplyTemplateSettings } from "/src/components/settings/ReplyTemplateSettings.jsx";',
+            ...Object.entries(components).map(([path, name]) =>
+              'export { ' + name + ' } from "/src/components' + path + '";',
+            ),
+          ].join('\n');
+        },
+        transform: (source, id) => {
+          const match = Object.entries(components).find(([path]) => id.endsWith('/components' + path));
+          if (!match) return;
+          return source.replace("from 'react';", "from '" + hooks + "';")
+            .replace(/from '[^']+\/useReplyTemplates';/, "from '" + hooks + "';")
+            .replace(/from '[^']+\/useAuth';/, "from '" + hooks + "';")
+            + '\nexport { ' + match[1] + ' };\n';
+        },
+      }],
+    });
+    return result.module;
+  };
+
+  // 直接執行元件的事件處理器，以測試替身提供 hook 與 textarea 選取 API。
+  const mountReplyComponent = (t, Component, hooks) => {
+    const slots = [];
+    let nextSlot = 0;
+    let effects = [];
+
+    const useEffect = (effect, deps) => {
+      const index = nextSlot++;
+      const previous = slots[index];
+      if (previous && deps.every((value, i) => Object.is(value, previous.deps[i]))) return;
+      effects.push(() => {
+        previous?.cleanup?.();
+        slots[index] = { deps, cleanup: effect() };
+      });
+    };
+    Object.assign(hooks, {
+      useState: (initial) => {
+        const index = nextSlot++;
+        if (!(index in slots)) slots[index] = initial;
+        return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
+      },
+      useRef: (current) => {
+        const index = nextSlot++;
+        return slots[index] ?? (slots[index] = { current });
+      },
+      useId: () => 'reply-input',
+      useEffect,
+      useLayoutEffect: useEffect,
+    });
+    t.after(() => slots.forEach(slot => slot?.cleanup?.()));
+    return {
+      render: (props) => {
+        nextSlot = 0;
+        effects = [];
+        return Component(props);
+      },
+      flushEffects: () => effects.splice(0).forEach(run => run()),
+    };
+  };
+
+  test('資料管理只在店長選取回覆範本時掛載設定，切到員工立即隱藏', async t => {
+    const { AdminManagement, testHooks } = await loadReplyComponents();
+    const page = mountReplyComponent(t, AdminManagement, testHooks);
+    const props = { pendingCount: 0, refreshPendingCount: () => {} };
+    testHooks.useAuth = () => ({ user: manager });
+    const tab = findElements(page.render(props), element => element.type === 'button' && element.props.children === '回覆範本')[0];
+    assert.ok(tab);
+    tab.props.onClick();
+    const isSettings = element => element.type?.name === 'ReplyTemplateSettings';
+    assert.equal(findElements(page.render(props), isSettings).length, 1);
+
+    testHooks.useAuth = () => ({ user });
+    const staffPage = page.render(props);
+    assert.equal(findElements(staffPage, element => element.props.children === '回覆範本').length, 0);
+    assert.equal(findElements(staffPage, isSettings).length, 0);
+  });
+
+  test('範本編輯器在游標處插入並還原焦點，儲存失敗保留草稿，還原須確認', async t => {
+    const { ReplyTemplateEditor, replyTemplates, testHooks } = await loadReplyComponents();
+    const editor = mountReplyComponent(t, ReplyTemplateEditor, testHooks);
+    let template = customReplyTemplate('你好 林小姐');
+    const textarea = {
+      selectionStart: 3, selectionEnd: 6, focused: false,
+      focus() { this.focused = true; },
+      setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+    };
+    const render = (pendingKey = null) => {
+      const tree = editor.render({ scopeKey: 'test-store', template, pendingKey });
+      const input = findElements(tree, element => element.type === 'textarea')[0];
+      input.props.ref.current = textarea;
+      textarea.value = input.props.value;
+      editor.flushEffects();
+      return tree;
+    };
+    const save = t.mock.method(replyTemplates, 'save', async () => {
+      throw { response: { data: { content: ['範本寫入失敗'] } } };
+    });
+    const reset = t.mock.method(replyTemplates, 'reset', async () => {
+      template = defaultReplyTemplate;
+      return true;
+    });
+    const byText = (tree, text) => findElements(tree, element => element.type === 'button' && element.props.children === text)[0];
+    const tree = render();
+    const buttons = findElements(tree, element => element.type === 'button');
+    buttons.find(button => Array.isArray(button.props.children) && button.props.children.join('') === '插入顧客姓名').props.onClick();
+    let current = render();
+    assert.equal(textarea.value, '你好 {{customer_name}}');
+    assert.equal(textarea.focused, true);
+    assert.equal(textarea.selectionStart, textarea.value.length);
+    assert.equal(textarea.selectionEnd, textarea.value.length);
+    assert.match(renderToStaticMarkup(current), /即時預覽（範例預約）[\s\S]*你好 林小姐/);
+    assert.equal(byText(current, '儲存變更').props.disabled, false);
+    current.props.onSubmit({ preventDefault() {} });
+    await setImmediate();
+    current = render();
+    assert.equal(textarea.value, '你好 {{customer_name}}');
+    assert.match(renderToStaticMarkup(current), /role="alert"[^>]*>範本寫入失敗/);
+    assert.deepEqual(save.mock.calls[0].arguments, ['test-store', APPOINTMENT_CONFIRMATION_KEY, textarea.value]);
+    const writing = render(APPOINTMENT_CONFIRMATION_KEY);
+    assert.equal(byText(writing, '處理中…').props.disabled, true);
+    assert.equal(byText(writing, '恢復系統預設').props.disabled, true);
+
+    const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    let confirm = false;
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { confirm: (message) => {
+        assert.match(message, /刪除本店的客製文案.*放棄此範本未儲存的草稿/);
+        return confirm;
+      } },
+    });
+    t.after(() => {
+      if (windowDescriptor) Object.defineProperty(globalThis, 'window', windowDescriptor);
+      else delete globalThis.window;
+    });
+    byText(current, '恢復系統預設').props.onClick();
+    assert.equal(reset.mock.callCount(), 0);
+    confirm = true;
+    byText(current, '恢復系統預設').props.onClick();
+    await setImmediate();
+    assert.match(renderToStaticMarkup(render()), /已恢復系統預設/);
+    assert.equal(textarea.value, defaultReplyTemplate.default_content);
+
+    const changeDraft = (value) => findElements(render(), element => element.type === 'textarea')[0]
+      .props.onChange({ target: { value } });
+    changeDraft('{{custmer_name}}');
+    current = render();
+    assert.match(renderToStaticMarkup(current), /請修正未知變數.*{{custmer_name}}/);
+    assert.equal(byText(current, '儲存變更').props.disabled, true);
+    const limit = '💅'.repeat(1999) + '\n';
+    changeDraft(limit);
+    current = render();
+    assert.match(renderToStaticMarkup(current), /2,000 \/ 2,000 字/);
+    assert.equal(byText(current, '儲存變更').props.disabled, false);
+    changeDraft(limit + '字');
+    current = render();
+    assert.match(renderToStaticMarkup(current), /2,001 \/ 2,000 字/);
+    assert.equal(byText(current, '儲存變更').props.disabled, true);
+  });
+
+  test('設定頁首次讀取失敗時顯示重試，重新載入期間停用按鈕', async t => {
+    const { ReplyTemplateSettings, replyTemplates, testHooks } = await loadReplyComponents();
+    const settings = mountReplyComponent(t, ReplyTemplateSettings, testHooks);
+    const reload = t.mock.method(replyTemplates, 'reload', async () => {});
+    const state = { scopeKey: 'test-store', templates: [], isLoading: false, error: new Error('首次載入失敗') };
+    testHooks.useReplyTemplates = () => state;
+    const failed = settings.render();
+    assert.match(renderToStaticMarkup(failed), /無法載入回覆範本/);
+    const retry = findElements(failed, element => element.type === 'button' && element.props.children === '重試')[0];
+    assert.equal(retry.props.disabled, false);
+    await retry.props.onClick();
+    assert.equal(reload.mock.callCount(), 1);
+    state.isLoading = true;
+    const pending = findElements(settings.render(), element => element.type === 'button')[0];
+    assert.equal(pending.props.disabled, true);
+  });
+
+  test('共用預約 Modal 在兩種角色下複製目前預覽，範本未就緒或失敗時仍可複製內建預設', async t => {
+    const { AppointmentEditor, adminService, testHooks } = await loadReplyComponents();
+    const detail = {
+      id: 70, shop_id: user.shop_id, provider_id: user.provider_id, provider_name: '安',
+      customer: { name: '林小姐' }, status: 'CONFIRMED', record: null, final_price: 0,
+      start_time: '2030-02-15T13:30:00+08:00', services: [{ id: 5, name: '手部單色' }],
+    };
+    t.mock.method(adminService, 'getAppointmentWithRecord', async () => detail);
+    const clipboard = [];
+    const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const navigator = { clipboard: { writeText: async text => { clipboard.push(text); } } };
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: navigator });
+    t.after(() => {
+      if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor);
+      else delete globalThis.navigator;
+    });
+
+    for (const viewer of [manager, user]) {
+      const modal = mountReplyComponent(t, AppointmentEditor, testHooks);
+      const props = { appointmentId: detail.id, user: viewer, onClose() {}, onRefresh() {} };
+      let state = { templates: [], error: null };
+      testHooks.useReplyTemplates = () => state;
+      modal.render(props);
+      modal.flushEffects();
+      await setImmediate();
+      const preview = () => {
+        const tree = modal.render(props);
+        modal.flushEffects();
+        const panel = findElements(tree, element => element.type?.name === 'AppointmentReplyPreview')[0];
+        return panel.type(panel.props);
+      };
+      const copy = async (panel) => {
+        const text = findElements(panel, element => element.props.className?.includes('select-all'))[0];
+        const button = findElements(panel, element => element.type === 'button')[0];
+        await button.props.onClick();
+        assert.equal(clipboard.at(-1), text.props.children);
+        return text.props.children;
+      };
+      assert.match(await copy(preview()), /臺南市東區林森路一段145號/);
+      state = { templates: [customReplyTemplate('{{customer_name}}您好\n金額：{{final_price}}')], error: null };
+      assert.equal(await copy(preview()), '林小姐您好\n金額：NT$ 0');
+      state = { ...state, error: new Error('範本逾時') };
+      assert.match(await copy(preview()), /臺南市東區林森路一段145號/);
+      navigator.clipboard = undefined;
+      const button = findElements(preview(), element => element.type === 'button')[0];
+      await button.props.onClick();
+      const manual = renderToStaticMarkup(preview());
+      assert.match(manual, /whitespace-pre-wrap[\s\S]*臺南市東區林森路一段145號/);
+      assert.match(manual, /請手動選取文字複製/);
+      navigator.clipboard = { writeText: async text => { clipboard.push(text); } };
+    }
+  });
 
   test('待確認紅點 0 筆隱藏，1 至 99 筆顯示數字，100 筆起顯示 99+', async () => {
     const PendingAppointmentBadge = await loadComponent('PendingAppointmentBadge.jsx');

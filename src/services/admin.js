@@ -3,6 +3,8 @@ import http from '../utils/http.js';
 import { getSession } from '../utils/session.js';
 
 const paginatedAppointmentsPath = 'admin/appointments-records/paginated/';
+const replyTemplatesPath = 'admin/reply-templates/';
+const replyTemplatePath = (templateKey) => replyTemplatesPath + encodeURIComponent(templateKey) + '/';
 
 const dashboardParams = (startDate, endDate, providerId) => ({
   start_date: startDate,
@@ -156,6 +158,10 @@ export const adminService = {
   updateAppointmentWithRecord: (appointmentId, data) => {
     return http.patch(`admin/appointments-records/${appointmentId}/`, data);
   },
+
+  getReplyTemplates: (signal) => http.get(replyTemplatesPath, { signal }),
+  saveReplyTemplate: (templateKey, content) => http.put(replyTemplatePath(templateKey), { content }),
+  resetReplyTemplate: (templateKey) => http.delete(replyTemplatePath(templateKey)),
 
   // =========================================================================
   // 3. 美甲師/服務人員管理 (Provider CRUD)
