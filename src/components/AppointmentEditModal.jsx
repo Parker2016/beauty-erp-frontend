@@ -2,9 +2,10 @@
 import { useState, useEffect, useRef } from 'react';
 import { adminService } from '../services/admin';
 import { useAuth } from '../hooks/useAuth';
+import { useReplyTemplates } from '../hooks/useReplyTemplates';
 import { getAdminPermissions, getAppointmentEditableFields } from '../utils/adminPermissions';
 import { buildAppointmentPatch, getAppointmentEditForm } from '../utils/appointmentEdit';
-import { buildAppointmentReply } from '../utils/appointmentReply';
+import { APPOINTMENT_CONFIRMATION_KEY, buildAppointmentReply } from '../utils/appointmentReply';
 import { APPOINTMENT_STATUSES, getAppointmentStatus, isAppointmentStatus } from '../utils/appointmentStatus';
 import { getApiErrorMessage } from '../utils/error';
 import { getServiceCategoryLabel } from '../utils/serviceOrdering';
@@ -30,7 +31,35 @@ const AppointmentServiceItems = ({ items }) => (
     </ul>
 );
 
+const AppointmentReplyPreview = ({ text, isCustomized, copyStatus, onCopy }) => (
+    <div className="p-4 bg-[#FFF9F9] border border-[#FFE2E2] rounded-2xl space-y-3">
+        <div className="flex justify-between items-center gap-2">
+            <div className="flex items-center gap-1.5">
+                <span className="text-sm">💬</span>
+                <h4 className="text-xs font-bold text-[#D88A8A]">
+                    {isCustomized ? '顧客確認回覆範本' : '顧客確認回覆範本 (含工作室地址與停車場)'}
+                </h4>
+            </div>
+            <button
+                type="button"
+                onClick={() => onCopy(text)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all shadow-sm flex items-center gap-1 active:scale-95 ${copyStatus?.copied
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-[#D88A8A] text-white hover:bg-[#c67676]'
+                    }`}
+            >
+                {copyStatus?.copied ? '✓ 已複製到剪貼簿！' : '📋 一鍵複製訊息'}
+            </button>
+        </div>
+        <div className="p-3 bg-white rounded-xl border border-gray-100 text-[11px] text-gray-600 font-mono whitespace-pre-wrap break-words leading-relaxed max-h-36 overflow-y-auto select-all">
+            {text}
+        </div>
+        {copyStatus?.copied === false && <p role="alert" className="text-xs text-red-700">複製失敗，請手動選取文字複製。</p>}
+    </div>
+);
+
 const AppointmentEditor = ({ appointmentId, user, onClose, onRefresh }) => {
+    const { templates, error: replyTemplateError } = useReplyTemplates();
     const [detail, setDetail] = useState(null);
     const [loadAttempt, setLoadAttempt] = useState(0);
     const [formChanges, setFormChanges] = useState({});
@@ -38,7 +67,13 @@ const AppointmentEditor = ({ appointmentId, user, onClose, onRefresh }) => {
     const saveLock = useRef(false);
     const [error, setError] = useState(null);
     const [isCalcOpen, setIsCalcOpen] = useState(false);
-    const [isCopied, setIsCopied] = useState(false); // 💡 一鍵複製回饋狀態
+    const [copyStatus, setCopyStatus] = useState(null);
+
+    useEffect(() => {
+        if (!copyStatus?.copied) return;
+        const timer = setTimeout(() => setCopyStatus(null), 2500);
+        return () => clearTimeout(timer);
+    }, [copyStatus]);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -137,16 +172,19 @@ const AppointmentEditor = ({ appointmentId, user, onClose, onRefresh }) => {
         (appointment.services?.reduce((sum, s) => sum + Number(s.price || 0), 0) || 0) +
         (appointment.addons?.reduce((sum, addon) => sum + Number(addon.price || 0), 0) || 0);
 
-    const customerReply = buildAppointmentReply(appointment, formState.start_time);
+    const replyTemplate = replyTemplateError ? null : templates.find(template => template.template_key === APPOINTMENT_CONFIRMATION_KEY);
+    const customerReply = buildAppointmentReply(appointment, formState.start_time, {
+        template: replyTemplate, finalPrice: formState.final_price, shopName: user.shop_name,
+    });
 
     // 複製到剪貼簿功能
-    const handleCopyReplyText = () => {
-        navigator.clipboard.writeText(customerReply).then(() => {
-            setIsCopied(true);
-            setTimeout(() => setIsCopied(false), 2500);
-        }).catch(() => {
-            alert('複製失敗，請手動選取複製');
-        });
+    const handleCopyReplyText = async (text) => {
+        try {
+            await navigator.clipboard.writeText(text);
+            setCopyStatus({ text, copied: true });
+        } catch {
+            setCopyStatus({ text, copied: false });
+        }
     };
 
     return (
@@ -271,32 +309,12 @@ const AppointmentEditor = ({ appointmentId, user, onClose, onRefresh }) => {
                         </div>
                     </div>
 
-                    {/* ======================================================== */}
-                    {/* 💡 快捷回覆區：一鍵複製確認與地址訊息 (方便貼給客人)       */}
-                    {/* ======================================================== */}
-                    <div className="p-4 bg-[#FFF9F9] border border-[#FFE2E2] rounded-2xl space-y-3">
-                        <div className="flex justify-between items-center">
-                            <div className="flex items-center gap-1.5">
-                                <span className="text-sm">💬</span>
-                                <h4 className="text-xs font-bold text-[#D88A8A]">
-                                    顧客確認回覆範本 (含工作室地址與停車場)
-                                </h4>
-                            </div>
-                            <button
-                                type="button"
-                                onClick={handleCopyReplyText}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all shadow-sm flex items-center gap-1 active:scale-95 ${isCopied
-                                        ? 'bg-emerald-600 text-white'
-                                        : 'bg-[#D88A8A] text-white hover:bg-[#c67676]'
-                                    }`}
-                            >
-                                {isCopied ? '✓ 已複製到剪貼簿！' : '📋 一鍵複製訊息'}
-                            </button>
-                        </div>
-                        <div className="p-3 bg-white rounded-xl border border-gray-100 text-[11px] text-gray-600 font-mono whitespace-pre-line leading-relaxed max-h-36 overflow-y-auto select-all">
-                            {customerReply}
-                        </div>
-                    </div>
+                    <AppointmentReplyPreview
+                        text={customerReply}
+                        isCustomized={replyTemplate?.is_customized}
+                        copyStatus={copyStatus?.text === customerReply ? copyStatus : null}
+                        onCopy={handleCopyReplyText}
+                    />
 
                     <hr className="border-gray-50" />
 
@@ -363,7 +381,13 @@ const AppointmentEditModal = ({ appointment, isOpen, onClose, onRefresh }) => {
     return (
         <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-[60] flex justify-center items-center p-4 animate-fade-in text-left">
             <div className="absolute inset-0" onClick={onClose} />
-            <AppointmentEditor key={appointment.id} appointmentId={appointment.id} user={user} onClose={onClose} onRefresh={onRefresh} />
+            <AppointmentEditor
+                key={`${user.id}:${user.shop_id}:${appointment.id}`}
+                appointmentId={appointment.id}
+                user={user}
+                onClose={onClose}
+                onRefresh={onRefresh}
+            />
         </div>
     );
 };
