@@ -96,8 +96,8 @@ const AppointmentPagination = ({ page, totalPages, count, loading, error, dateEr
   );
 };
 
-const AppointmentWithRecordEditor = () => {
-  const management = useAppointmentManagement();
+const AppointmentWithRecordEditor = ({ pendingCount, refreshPendingCount }) => {
+  const management = useAppointmentManagement(pendingCount);
   const { appointments, loading, error, dateError, editingApp, openEditModal, closeEditModal, refreshData } = management;
 
   return (
@@ -275,7 +275,10 @@ const AppointmentWithRecordEditor = () => {
           isOpen={true}
           appointment={editingApp}
           onClose={closeEditModal}
-          onRefresh={refreshData}
+          onRefresh={() => {
+            refreshPendingCount();
+            refreshData();
+          }}
         />
       )}
     </div>

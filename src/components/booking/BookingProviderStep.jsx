@@ -2,10 +2,10 @@ export default function BookingProviderStep({ providers, isServicesLoading, onSe
   return (
     <div className="space-y-4 animate-fade-in-up">
       <div>
-        <h2 className="text-lg font-black text-gray-800">請選擇擔當美甲師</h2>
+        <h2 className="text-lg font-black text-gray-800">請選擇服務人員</h2>
         <p className="text-xs text-gray-400 mt-0.5">點擊頭像即可直接指派</p>
       </div>
-      {isServicesLoading && <p role="status" className="text-xs text-[#8c7654]">正在載入美甲師的服務項目...</p>}
+      {isServicesLoading && <p role="status" className="text-xs text-[#8c7654]">正在載入服務人員的服務項目...</p>}
       {providers.map((p) => (
         <div
           key={p.id} onClick={() => onSelectProvider(p)}

@@ -516,10 +516,10 @@ describe('JWT 請求與工作階段', () => {
     count, page, page_size, total_pages, next: null, previous: null, results,
   });
 
-  const startAppointmentManagement = async (testContext, viewer = user) => {
+  const startAppointmentManagement = async (testContext, viewer = user, initialPendingCount = 0) => {
     const { createAppointmentManagement } = await import('../src/utils/appointmentManagement.js');
     session.startSession({ user: viewer, access: 'list-access', refresh: 'list-refresh' });
-    const management = createAppointmentManagement(viewer, session.getSession().generation);
+    const management = createAppointmentManagement(viewer, session.getSession().generation, initialPendingCount);
     testContext.after(management.start());
     return management;
   };
@@ -529,6 +529,110 @@ describe('JWT 請求與工作階段', () => {
     assert.equal(request?.config.url, url);
     return request;
   };
+
+  test('待確認計數只送狀態與最小頁大小，並安全解析 count', async () => {
+    const { adminService } = await import('../src/services/admin.js');
+    const { signal } = new AbortController();
+    for (const viewer of [user, manager]) {
+      session.startSession({ user: viewer, access: `count-${viewer.id}`, refresh: 'count-refresh' });
+      for (const [count, expected] of [[3, 3], ['101', 101], [0, 0], [-1, 0], [2.5, 0], [true, 0], ['無效', 0], [undefined, 0]]) {
+        const result = adminService.getPendingAppointmentCount({ signal });
+        const request = takeRequest();
+        assert.equal(request.authorization, `Bearer count-${viewer.id}`);
+        assert.deepEqual(request.config.params, { status: 'PENDING', page_size: 1 });
+        assert.equal(request.config.signal, signal);
+        request.respond({ count });
+        assert.equal(await result, expected);
+      }
+    }
+  });
+
+  test('切頁與預約寫入重新取得計數，較舊的回應和請求失敗保留最新數字', async (t) => {
+    const { createPendingAppointmentCount } = await import('../src/hooks/usePendingAppointmentCount.js');
+    const counter = createPendingAppointmentCount(session.getSession().generation);
+    t.after(counter.start());
+    assert.equal(counter.getSnapshot(), 0);
+    takeRequest().respond({ count: 101 });
+    await setImmediate();
+    assert.equal(counter.getSnapshot(), 101);
+
+    const switchingTab = counter.refresh();
+    const oldRequest = takeRequest();
+    const afterSaving = counter.refresh();
+    const latestRequest = takeRequest();
+    assert.equal(oldRequest.config.signal.aborted, true);
+    latestRequest.respond({ count: 99 });
+    await afterSaving;
+    oldRequest.respond({ count: 101 });
+    await switchingTab;
+    assert.equal(counter.getSnapshot(), 99);
+
+    const failingRefresh = counter.refresh();
+    takeRequest().reject(500);
+    await failingRefresh;
+    assert.equal(counter.getSnapshot(), 99);
+
+    const afterCheckout = counter.refresh();
+    takeRequest().respond({ count: 0 });
+    await afterCheckout;
+    assert.equal(counter.getSnapshot(), 0);
+    assert.equal(requests.length, 0);
+  });
+
+  test('待確認計數在切帳號和登出時立即歸零，取消並丟棄舊工作階段回應', async (t) => {
+    const { createPendingAppointmentCount } = await import('../src/hooks/usePendingAppointmentCount.js');
+    const counter = createPendingAppointmentCount(session.getSession().generation);
+    t.after(counter.start());
+    takeRequest().respond({ count: 7 });
+    await setImmediate();
+    const previousRefresh = counter.refresh();
+    const oldRequest = takeRequest();
+    assert.equal(counter.getSnapshot(), 7);
+
+    session.startSession({ user: manager, access: 'manager-access', refresh: 'manager-refresh' });
+    assert.equal(counter.getSnapshot(), 0);
+    assert.equal(oldRequest.config.signal.aborted, true);
+    await counter.refresh();
+    assert.equal(requests.length, 0);
+
+    const managerCounter = createPendingAppointmentCount(session.getSession().generation);
+    t.after(managerCounter.start());
+    assert.equal(managerCounter.getSnapshot(), 0);
+    const managerRequest = takeRequest();
+    assert.equal(managerRequest.authorization, 'Bearer manager-access');
+    managerRequest.respond({ count: 4 });
+    await setImmediate();
+    oldRequest.respond({ count: 200 });
+    await previousRefresh;
+    assert.equal(counter.getSnapshot(), 0);
+    assert.equal(managerCounter.getSnapshot(), 4);
+
+    const managerRefresh = managerCounter.refresh();
+    const beforeLogout = takeRequest();
+    session.clearSession();
+    assert.equal(managerCounter.getSnapshot(), 0);
+    assert.equal(beforeLogout.config.signal.aborted, true);
+    beforeLogout.respond({ count: 4 });
+    await managerRefresh;
+    assert.equal(managerCounter.getSnapshot(), 0);
+  });
+
+  test('進入預約列表時以待確認計數決定初始狀態，仍可清除預設篩選', async (t) => {
+    for (const [pendingCount, status] of [[0, ''], [3, 'PENDING']]) {
+      const management = await startAppointmentManagement(t, user, pendingCount);
+      assert.equal(management.getSnapshot().filters.status, status);
+      const request = takeRequest();
+      assert.deepEqual(request.config.params, { page: 1, page_size: 20, ...(status && { status }) });
+      request.respond(appointmentPage());
+      await setImmediate();
+      const cleared = management.clearFilters();
+      const allStatuses = takeRequest();
+      assert.deepEqual(allStatuses.config.params, { page: 1, page_size: 20 });
+      allStatuses.respond(appointmentPage());
+      await cleared;
+      assert.equal(management.getSnapshot().filters.status, '');
+    }
+  });
 
   test('分頁服務傳遞條件、頁碼、頁大小與 signal，並回傳完整分頁資料', async () => {
     const { adminService } = await import('../src/services/admin.js');
@@ -657,7 +761,7 @@ describe('JWT 請求與工作階段', () => {
   });
 
   test('編輯及結帳使用當下條件與原頁刷新，越界時直接退到最後有效頁', async (t) => {
-    const management = await startAppointmentManagement(t, manager);
+    const management = await startAppointmentManagement(t, manager, 3);
     takeRequest().respond(appointmentPage());
     const providers = takeRequest(providerOptionsPath);
     assert.equal(providers.authorization, 'Bearer list-access');
@@ -667,7 +771,7 @@ describe('JWT 請求與工作階段', () => {
     assert.deepEqual(management.getSnapshot().providers, [{ id: 41, name: '小安' }]);
 
     for (const [field, value] of Object.entries({
-      providerId: '41', status: 'PENDING', startDate: '2026-12-01', endDate: '2026-12-12',
+      providerId: '41', status: 'CONFIRMED', startDate: '2026-12-01', endDate: '2026-12-12',
     })) {
       const filter = management.setFilter(field, value);
       takeRequest().respond(appointmentPage());
@@ -676,7 +780,7 @@ describe('JWT 請求與工作階段', () => {
     const moved = management.goToPage(3);
     const thirdPage = takeRequest();
     const expected = {
-      provider_id: '41', status: 'PENDING', start_date: '2026-12-01', end_date: '2026-12-12',
+      provider_id: '41', status: 'CONFIRMED', start_date: '2026-12-01', end_date: '2026-12-12',
       page: 3, page_size: 20,
     };
     assert.deepEqual(thirdPage.config.params, expected);
@@ -703,9 +807,6 @@ describe('JWT 請求與工作階段', () => {
     assert.equal(management.getSnapshot().count, 20);
     assert.equal(management.getSnapshot().page, 1);
     assert.equal(requests.length, 0);
-
-    const editor = await readFile(new URL('../src/components/AppointmentWithRecordEditor.jsx', import.meta.url), 'utf8');
-    assert.match(editor, /<AppointmentEditModal[\s\S]*?onRefresh=\{refreshData\}/);
   });
 
   test('遇到空末頁會逐頁往前，全部清空就回第 1 頁', async (t) => {
@@ -1456,11 +1557,13 @@ describe('JWT 請求與工作階段', () => {
     assert.deepEqual(next.getSnapshot().calendar.data, []);
   });
 
+  const componentRunnerConfig = {
+    root: fileURLToPath(new URL('..', import.meta.url)),
+    configFile: false, envFile: false, oxc: { jsx: { runtime: 'automatic' } }, logLevel: 'silent',
+  };
+
   const loadComponent = async path => {
-    const result = await runnerImport(fileURLToPath(new URL(`../src/components/${path}`, import.meta.url)), {
-      root: fileURLToPath(new URL('..', import.meta.url)),
-      configFile: false, envFile: false, oxc: { jsx: { runtime: 'automatic' } }, logLevel: 'silent',
-    });
+    const result = await runnerImport(fileURLToPath(new URL(`../src/components/${path}`, import.meta.url)), componentRunnerConfig);
     return result.module.default;
   };
 
@@ -1473,6 +1576,75 @@ describe('JWT 請求與工作階段', () => {
     });
     return found;
   };
+
+  test('待確認紅點 0 筆隱藏，1 至 99 筆顯示數字，100 筆起顯示 99+', async () => {
+    const PendingAppointmentBadge = await loadComponent('PendingAppointmentBadge.jsx');
+    assert.equal(renderToStaticMarkup(createElement(PendingAppointmentBadge, { count: 0 })), '');
+    for (const [count, display] of [[1, '1'], [3, '3'], [99, '99'], [100, '99+'], [268, '99+']]) {
+      const html = renderToStaticMarkup(createElement(PendingAppointmentBadge, { count }));
+      assert.ok(html.includes(`aria-label="待確認預約 ${count} 筆"`));
+      assert.ok(html.endsWith(`>${display}</span>`));
+    }
+  });
+
+  test('桌機、手機與管理子頁籤共用待確認紅點，子頁籤呈現對應的預設篩選', async () => {
+    const entry = 'virtual:admin-pending-badges';
+    const [dashboard, { module: { AdminManagement, AuthContext } }] = await Promise.all([
+      readFile(new URL('../src/pages/AdminDashboard.jsx', import.meta.url), 'utf8'),
+      runnerImport(entry, {
+        ...componentRunnerConfig,
+        plugins: [{
+          name: 'test-admin-pending-badges',
+          resolveId: id => id === entry ? `\0${entry}` : undefined,
+          load: id => id === `\0${entry}` ? `
+            export { default as AdminManagement } from '/src/components/AdminManagement.jsx';
+            export { AuthContext } from '/src/context/authState.js';
+          ` : undefined,
+        }],
+      }),
+    ]);
+    const managerButtons = [...dashboard.matchAll(/<button\s+onClick=\{\(\) => selectAdminSubView\('management'\)\}([\s\S]*?)<\/button>/g)];
+    assert.equal(managerButtons.length, 2);
+    for (const [, button] of managerButtons) {
+      assert.match(button, /<PendingAppointmentBadge count=\{pendingCount\}/);
+    }
+    assert.match(dashboard, /<AdminManagement pendingCount=\{pendingCount\}/);
+
+    session.startSession({ user: manager, access: 'manager-access', refresh: 'manager-refresh' });
+    for (const count of [0, 3, 100]) {
+      const html = renderToStaticMarkup(createElement(AuthContext.Provider, { value: { user: manager } },
+        createElement(AdminManagement, { pendingCount: count }),
+      ));
+      const appointmentTab = html.match(/預約單與服務紀錄([\s\S]*?)<\/button>/)?.[1];
+      if (count === 0) {
+        assert.equal(appointmentTab, '');
+        assert.match(html, /<option value="" selected="">全部狀態<\/option>/);
+      } else {
+        assert.ok(appointmentTab?.includes(`aria-label="待確認預約 ${count} 筆"`));
+        assert.ok(appointmentTab.endsWith(`>${count >= 100 ? '99+' : count}</span>`));
+        assert.match(html, /<option value="PENDING" selected="">待確認<\/option>/);
+      }
+    }
+  });
+
+  test('主頁籤、管理子頁籤及日曆與列表的儲存和結帳成功回呼均刷新待確認數字', async () => {
+    const [dashboard, management, calendar, list, modal, calculator] = await Promise.all([
+      'pages/AdminDashboard.jsx', 'components/AdminManagement.jsx', 'components/AdminCalendarView.jsx',
+      'components/AppointmentWithRecordEditor.jsx', 'components/AppointmentEditModal.jsx',
+      'components/calculator/AppointmentCalculatorModal.jsx',
+    ].map(path => readFile(new URL(`../src/${path}`, import.meta.url), 'utf8')));
+    assert.match(dashboard, /setAdminSubView\(view\);\s*refreshPendingCount\(\);/);
+    assert.match(dashboard, /<AdminCalendarView refreshPendingCount=\{refreshPendingCount\}/);
+    assert.match(management, /setActiveTab\(tab\);\s*refreshPendingCount\(\);/);
+    assert.match(management, /<AppointmentWithRecordEditor pendingCount=\{pendingCount\} refreshPendingCount=\{refreshPendingCount\}/);
+    for (const view of [calendar, list]) {
+      assert.match(view, /<AppointmentEditModal[\s\S]*?onRefresh=\{\(\) => \{\s*refreshPendingCount(?:\?\.)?\(\);\s*refreshData\(\);/);
+    }
+    assert.match(modal, /await adminService\.updateAppointmentWithRecord\(appointment\.id, payload\);\s*onRefresh\(\);/);
+    assert.match(modal, /const handleCalculatorConfirm = [\s\S]*?onRefresh\(\);/);
+    assert.match(modal, /<AppointmentCalculatorModal[\s\S]*?onConfirmPrice=\{handleCalculatorConfirm\}/);
+    assert.match(calculator, /if \(success\) \{[\s\S]*?onConfirmPrice\(checkoutData\.total\);/);
+  });
 
   test('員工看板顯示本人預設選項、個人營收與本人匯出文案', async () => {
     const AdminCalendarView = await loadComponent('AdminCalendarView.jsx');
