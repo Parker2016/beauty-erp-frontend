@@ -2,7 +2,10 @@
 import { useState, useRef } from 'react';
 import { useBookingFlow } from '../hooks/useBookingFlow';
 import { useLiffAuth } from '../hooks/useLiffAuth';
+import { usePublicBookingNotice } from '../hooks/usePublicBookingNotice';
 import { BookingNoticeModal } from '../components/modals/BookingNoticeModal';
+import BookingShopMessage from '../components/booking/BookingShopMessage';
+import { getBookingShopStatus } from '../utils/bookingShop';
 import { addCalendarDays, addCalendarMonths, getTaipeiDate, isFutureTaipeiDate } from '../utils/taipeiDate';
 import BookingContactStep from '../components/booking/BookingContactStep';
 import BookingProviderStep from '../components/booking/BookingProviderStep';
@@ -12,8 +15,9 @@ import BookingCalendarStep from '../components/booking/BookingCalendarStep';
 import BookingConfirmationStep from '../components/booking/BookingConfirmationStep';
 import BookingSummary from '../components/booking/BookingSummary';
 
-const BookingPage = () => {
+const BookingFlow = ({ shopId, onRetry }) => {
   const { liffUser, isLiffLoading, liffError, retryLiff } = useLiffAuth();
+  const notice = usePublicBookingNotice(shopId);
 
   // 預約注意事項彈窗開關 (預設一進入頁面就彈出)
   const [showNoticeModal, setShowNoticeModal] = useState(true);
@@ -24,13 +28,14 @@ const BookingPage = () => {
   const submitLock = useRef(false);
 
   const {
-    providers, services, isLoading, isServicesLoading, error, step,
+    providers, providersError, services, isLoading, isServicesLoading, error, step,
     selectedProvider, selectedServices, selectedAddons,
     earliestBookingDate, monthStatus, isMonthLoading, monthError, selectedDate,
     availableSlots, isSlotsLoading, slotsError,
     submitCustomerData, selectProvider, toggleService, confirmServicesAndGoToAddons,
     toggleAddon, confirmAddonsAndGoToCalendar, submitBooking, resetFlow, goBack
-  } = useBookingFlow({ calendarMonth: currentMonth, requestedDate });
+  } = useBookingFlow({ shopId, calendarMonth: currentMonth, requestedDate });
+  const shopStatus = getBookingShopStatus({ noticeStatus: notice.status, isLoading, providers, providersError });
   const selectedStartTime = slotSelection?.date === selectedDate ? slotSelection.startTime : '';
   const selectedSlot = availableSlots.find(slot => slot.start_time === selectedStartTime);
   const canSubmit = Boolean(selectedSlot && !isSubmitting);
@@ -113,6 +118,11 @@ const BookingPage = () => {
     resetFlow();
   };
 
+  if (shopStatus === 'missing') return <BookingShopMessage status={shopStatus} />;
+  if (shopStatus === 'empty' || shopStatus === 'unconfirmed') {
+    return <BookingShopMessage status={shopStatus} onRetry={onRetry} />;
+  }
+
   if (liffError) {
     return (
       <div className="min-h-screen flex flex-col justify-center items-center text-center px-5 bg-[#fcfbfa] space-y-3">
@@ -122,7 +132,7 @@ const BookingPage = () => {
     );
   }
 
-  if (isLoading && step === 1) {
+  if (shopStatus === 'loading' && step === 1) {
     return <div className="min-h-screen flex justify-center items-center text-[#8c7654] font-bold bg-[#fcfbfa]">沙龍行事曆同步中...</div>;
   }
 
@@ -138,10 +148,10 @@ const BookingPage = () => {
   return (
     <div className="max-w-md mx-auto min-h-screen bg-white relative pb-28 shadow-2xl text-left">
 
-      <BookingNoticeModal
-        isOpen={showNoticeModal}
+      {showNoticeModal && <BookingNoticeModal
+        content={notice.content}
         onConfirm={() => setShowNoticeModal(false)}
-      />
+      />}
 
       {isSubmitting && (
         <div role="status" className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex flex-col items-center justify-center text-white animate-fade-in px-6 select-none">
@@ -169,7 +179,7 @@ const BookingPage = () => {
         </div>
       )}
 
-      <main className="p-5" inert={isSubmitting}>
+      <main className="p-5" inert={isSubmitting || showNoticeModal}>
         {step === 1 && (
           <BookingContactStep
             localForm={localForm}
@@ -229,6 +239,11 @@ const BookingPage = () => {
       )}
     </div>
   );
+};
+
+const BookingPage = ({ shopId }) => {
+  const [attempt, setAttempt] = useState(0);
+  return <BookingFlow key={`${shopId}:${attempt}`} shopId={shopId} onRetry={() => setAttempt(value => value + 1)} />;
 };
 
 export default BookingPage;

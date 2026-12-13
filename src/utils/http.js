@@ -15,6 +15,7 @@ const getRequestKind = ({ method, url }) => {
 
     if (method === 'post' && (endpoint === 'auth/login' || endpoint === 'auth/refresh')) return 'auth';
     if (method === 'post' && endpoint === 'appointments') return 'public';
+    if (method === 'get' && /^public\/shops\/\d+\/booking-notice$/.test(endpoint)) return 'public';
     if (method === 'get' && /^providers(?:\/\d+(?:\/(?:services|month_availability|available_slots))?)?$/.test(endpoint)) {
         return 'public';
     }

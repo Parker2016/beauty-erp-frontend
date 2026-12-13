@@ -8,6 +8,7 @@ import ServiceManagement from './ServiceManagement';
 import ProviderManagement from './ProviderManagement';
 import DesignPriceSettings from './settings/DesignPriceSettings'; 
 import ReplyTemplateSettings from './settings/ReplyTemplateSettings';
+import BookingNoticeSettings from './settings/BookingNoticeSettings';
 
 const AdminManagement = ({ pendingCount, refreshPendingCount }) => {
   const { user } = useAuth();
@@ -64,6 +65,13 @@ const AdminManagement = ({ pendingCount, refreshPendingCount }) => {
         >
           回覆範本
         </button>}
+        {canManageShop && <button
+          type="button"
+          onClick={() => selectTab('booking_notice')}
+          className={`px-4 py-2 rounded-lg font-bold text-xs transition-all shrink-0 ${activeTab === 'booking_notice' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
+        >
+          預約注意事項
+        </button>}
       </div>
 
       {/* 分流渲染區塊 */}
@@ -73,6 +81,7 @@ const AdminManagement = ({ pendingCount, refreshPendingCount }) => {
         {canManageShop && activeTab === 'services' && <ServiceManagement />}
         {activeTab === 'design_prices' && <DesignPriceSettings canManageShop={canManageShop} />}
         {canManageShop && activeTab === 'reply_templates' && <ReplyTemplateSettings />}
+        {canManageShop && activeTab === 'booking_notice' && <BookingNoticeSettings key={`${shopId}:${user.id}`} />}
       </div>
     </div>
   );

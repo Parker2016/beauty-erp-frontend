@@ -162,6 +162,9 @@ export const adminService = {
   getReplyTemplates: (signal) => http.get(replyTemplatesPath, { signal }),
   saveReplyTemplate: (templateKey, content) => http.put(replyTemplatePath(templateKey), { content }),
   resetReplyTemplate: (templateKey) => http.delete(replyTemplatePath(templateKey)),
+  getBookingNotice: (signal) => http.get('admin/booking-notice/', { signal }),
+  saveBookingNotice: (content, signal) => http.put('admin/booking-notice/', { content }, { signal }),
+  resetBookingNotice: (signal) => http.delete('admin/booking-notice/', { signal }),
 
   // =========================================================================
   // 3. 美甲師/服務人員管理 (Provider CRUD)
